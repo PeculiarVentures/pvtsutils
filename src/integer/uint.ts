@@ -87,6 +87,10 @@ export function encode(value: number | bigint, options: UintEncodeOptions = {}):
   return result;
 }
 
+function invalidDigitError(digit: number, bits: number): RangeError {
+  return new RangeError(`Byte 0x${digit.toString(16)} exceeds ${bits} bits`);
+}
+
 /** Decodes big-endian digits into a bigint. An empty input decodes as zero. */
 export function decodeBigInt(data: BufferSourceLike, options: UintDecodeOptions = {}): bigint {
   const bits = resolveBits(options.bitsPerByte);
@@ -108,7 +112,7 @@ export function decodeBigInt(data: BufferSourceLike, options: UintDecodeOptions 
   for (let i = start; i < bytes.length; i++) {
     const digit = bytes[i];
     if (digit >= radix) {
-      throw new RangeError(`Byte 0x${digit.toString(16)} exceeds ${bits} bits`);
+      throw invalidDigitError(digit, bits);
     }
     accumulator = (accumulator << bits) | digit;
     available += bits;
@@ -127,7 +131,7 @@ function decodeNumber(bytes: Uint8Array, bits: number, start: number): number {
   for (let i = start; i < bytes.length; i++) {
     const digit = bytes[i];
     if (digit >= radix) {
-      throw new RangeError(`Byte 0x${digit.toString(16)} exceeds ${bits} bits`);
+      throw invalidDigitError(digit, bits);
     }
     if (result > (Number.MAX_SAFE_INTEGER - digit) / radix) {
       throw new RangeError("Value exceeds Number.MAX_SAFE_INTEGER; use decodeBigInt instead");

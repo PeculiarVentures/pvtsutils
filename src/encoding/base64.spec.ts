@@ -38,13 +38,15 @@ describe("base64", () => {
   });
 
   it.each([0, 2, 8192])("returns an independent, exact-sized Uint8Array for %i bytes", (length) => {
-    const encoded = base64.encode(new Uint8Array(length));
-    const decoded = base64.decode(encoded);
-    expect(Object.getPrototypeOf(decoded)).toBe(Uint8Array.prototype);
-    expect(decoded.byteOffset).toBe(0);
-    expect(decoded.byteLength).toBe(length);
-    expect(decoded.buffer.byteLength).toBe(length);
-    expect(decoded.buffer).not.toBe(base64.decode(encoded).buffer);
+    for (const codec of [base64, base64url]) {
+      const encoded = codec.encode(new Uint8Array(length));
+      const decoded = codec.decode(encoded);
+      expect(Object.getPrototypeOf(decoded)).toBe(Uint8Array.prototype);
+      expect(decoded.byteOffset).toBe(0);
+      expect(decoded.byteLength).toBe(length);
+      expect(decoded.buffer.byteLength).toBe(length);
+      expect(decoded.buffer).not.toBe(codec.decode(encoded).buffer);
+    }
   });
 
   it.each([true, false])("respects byte ranges and whitespace with Buffer available: %s", (useBuffer) => {
@@ -55,6 +57,20 @@ describe("base64", () => {
     expect(base64.encode(new DataView(buffer, 1, 2))).toBe("+/8=");
     expect(base64.encode({ buffer, byteOffset: 1, byteLength: 2 })).toBe("+/8=");
     expect(base64.decode(" +/\r8\t=\n")).toEqual(new Uint8Array([251, 255]));
+    expect(base64url.encode(new DataView(buffer, 1, 2))).toBe("-_8");
+    expect(base64url.encode({ buffer, byteOffset: 1, byteLength: 2 })).toBe("-_8");
+    expect(base64url.decode("-_8")).toEqual(new Uint8Array([251, 255]));
     expect(base64url.decode(" -_\r8\t=\n", { allowPadding: true })).toEqual(new Uint8Array([251, 255]));
+  });
+
+  it("falls back to the standard alphabet for Buffer polyfills without Base64Url", () => {
+    const toString = vi.fn(() => "+/8=");
+    const from = vi.fn((data: unknown) => (typeof data === "string" ? new Uint8Array([251, 255]) : { toString }));
+    vi.stubGlobal("Buffer", { from, isEncoding: (name: string) => name === "base64" });
+
+    expect(base64url.encode(new Uint8Array([251, 255]))).toBe("-_8");
+    expect(toString).toHaveBeenCalledWith("base64");
+    expect(base64url.decode("-_8")).toEqual(new Uint8Array([251, 255]));
+    expect(from).toHaveBeenCalledWith("+/8=", "base64");
   });
 });

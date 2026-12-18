@@ -3,6 +3,34 @@ import { describe, expect, it } from "vitest";
 import { decode, decodeFirst, encode, encodeMany, find, findAll, format, parse, pemConverter } from "./index.js";
 
 describe("pem", () => {
+  it("wraps more lines than can be passed as function arguments", () => {
+    const data = new Uint8Array(3 * 65_536);
+    const text = encode("DATA", data, { lineLength: 1, newline: "\r\n" });
+    expect(text).toBe(`-----BEGIN DATA-----\r\n${"A\r\n".repeat(4 * 65_536)}-----END DATA-----\r\n`);
+  });
+
+  it("preserves the first payload line length across blank lines and headers", () => {
+    const text = "-----BEGIN DATA-----\r\n Name: value \r\n\n Other: two:parts \n\t\n  AQID \r\n \n BAUG\n-----END DATA-----";
+    const parsed = parse(text);
+    expect(parsed.bytes).toEqual(Uint8Array.of(1, 2, 3, 4, 5, 6));
+    expect(parsed.format).toEqual({ label: "DATA", headers: { Name: "value", Other: "two:parts" }, lineLength: 4, newline: "\r\n" });
+  });
+
+  it("validates later matching blocks even when returning only the first", () => {
+    const first = encode("DATA", Uint8Array.of(1));
+    const bundle = first + encode("DATA", Uint8Array.of(2));
+    expect(find(bundle, "DATA")).toEqual({ label: "DATA", data: Uint8Array.of(1) });
+    expect(decodeFirst(bundle)).toEqual(Uint8Array.of(1));
+    expect(parse(bundle).normalized).toBe(first);
+    expect(findAll(bundle, "DATA")).toHaveLength(2);
+
+    const invalid = bundle + "-----BEGIN DATA-----?-----END DATA-----";
+    expect(() => find(invalid, "DATA")).toThrow("Input is not valid Base64 text");
+    expect(() => decodeFirst(invalid)).toThrow("Input is not valid Base64 text");
+    expect(() => parse(invalid)).toThrow("Input is not valid Base64 text");
+    expect(decodeFirst(first + "-----BEGIN OTHER-----?-----END OTHER-----", "DATA")).toEqual(Uint8Array.of(1));
+  });
+
   it("decodes adjacent single-line blocks surrounded by unrelated text", () => {
     const text = "before -----BEGIN DATA-----AQID-----END DATA----------BEGIN OTHER-----BAUG-----END OTHER----- after";
 

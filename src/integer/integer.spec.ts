@@ -141,6 +141,34 @@ describe("int", () => {
     expect(list(int.encode(-(2n ** 63n)))).toEqual([0x80, 0, 0, 0, 0, 0, 0, 0]);
   });
 
+  it.each([1, 2, 3, 7, 8, 9, 32, 4096])("encodes both sides of the %i-byte signed range", (length) => {
+    const limit = 1n << BigInt(length * 8 - 1);
+    const max = new Uint8Array(length).fill(0xff);
+    max[0] = 0x7f;
+    const min = new Uint8Array(length);
+    min[0] = 0x80;
+
+    expect(int.encode(limit - 1n)).toEqual(max);
+    expect(int.encode(-limit)).toEqual(min);
+    expect(int.encode(limit)).toEqual(Uint8Array.of(0x00, ...min));
+    expect(int.encode(-limit - 1n)).toEqual(Uint8Array.of(0xff, ...max));
+    expect(() => int.encode(limit, { length })).toThrow(RangeError);
+    expect(() => int.encode(-limit - 1n, { length })).toThrow(RangeError);
+  });
+
+  it("encodes large mixed-byte values with minimal and extended signs", () => {
+    const bytes = new Uint8Array(4096);
+    for (let i = 0; i < bytes.length; i += 4) {
+      bytes.set([0x81, 0x00, 0xff, 0x42], i);
+    }
+    const positive = BigInt("0x" + "8100ff42".repeat(1024));
+    const negative = positive - (1n << BigInt(bytes.length * 8));
+    expect(int.encode(positive)).toEqual(Uint8Array.of(0x00, ...bytes));
+    expect(int.encode(negative)).toEqual(bytes);
+    expect(int.encode(positive, { length: bytes.length + 2 })).toEqual(Uint8Array.of(0x00, 0x00, ...bytes));
+    expect(int.encode(negative, { length: bytes.length + 2 })).toEqual(Uint8Array.of(0xff, 0xff, ...bytes));
+  });
+
   it("sign-extends to a fixed length", () => {
     expect(list(int.encode(1, { length: 3 }))).toEqual([0, 0, 1]);
     expect(list(int.encode(-2, { length: 3 }))).toEqual([0xff, 0xff, 0xfe]);

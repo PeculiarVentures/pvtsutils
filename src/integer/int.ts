@@ -21,12 +21,10 @@ function toBigInt(value: number | bigint): bigint {
 /** Encodes an integer as big-endian two's complement, using the fewest bytes unless `length` is set. */
 export function encode(value: number | bigint, options: IntEncodeOptions = {}): Uint8Array {
   const integer = toBigInt(value);
-
-  let size = 1;
-  while (integer < -(1n << BigInt(size * 8 - 1)) || integer >= 1n << BigInt(size * 8 - 1)) {
-    size++;
-  }
-
+  const negative = integer < 0n;
+  // Complement negative values so both signs need a leading byte exactly when the top bit is set.
+  let bytes = encodeUnsigned(negative ? ~integer : integer);
+  const size = bytes.length + (bytes[0] >>> 7);
   const length = options.length ?? size;
   if (!Number.isInteger(length) || length < 1) {
     throw new RangeError("length must be a positive integer");
@@ -35,8 +33,18 @@ export function encode(value: number | bigint, options: IntEncodeOptions = {}): 
     throw new RangeError(`Value does not fit into ${length} byte(s)`);
   }
 
-  const unsigned = integer < 0n ? integer + (1n << BigInt(length * 8)) : integer;
-  return encodeUnsigned(unsigned, { length });
+  if (length > bytes.length) {
+    const padded = new Uint8Array(length);
+    padded.set(bytes, length - bytes.length);
+    bytes = padded;
+  }
+  // Invert after padding so the leading zeros become sign-extension bytes.
+  if (negative) {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] ^= 0xff;
+    }
+  }
+  return bytes;
 }
 
 /** Decodes big-endian two's complement bytes into a bigint. */

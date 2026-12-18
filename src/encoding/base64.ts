@@ -2,7 +2,7 @@ import type { BufferSourceLike } from "../bytes/index.js";
 import { toUint8Array } from "../bytes/index.js";
 import { encode as encodeBinary, decode as decodeBinary } from "./binary.js";
 
-const BASE64_REGEX = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const BASE64_REGEX = /^[A-Za-z0-9+/]*={0,2}$/;
 
 declare function btoa(data: string): string;
 declare function atob(data: string): string;
@@ -18,7 +18,8 @@ export interface Base64DecodeOptions {
 }
 
 interface NodeBufferConstructor {
-  from(data: Uint8Array | string, encoding?: string): { toString(encoding?: string): string };
+  from(data: ArrayBufferLike, byteOffset: number, byteLength: number): { toString(encoding: string): string };
+  from(data: string, encoding: string): Uint8Array;
 }
 
 function nodeBuffer(): NodeBufferConstructor | undefined {
@@ -36,13 +37,14 @@ export function pad(text: string): string {
   return remainder ? text + "=".repeat(4 - remainder) : text;
 }
 
+function isNormalized(text: string): boolean {
+  // Repeating a four-character group in the regexp can overflow the stack on large inputs.
+  return text.length % 4 === 0 && BASE64_REGEX.test(text);
+}
+
 /** Checks whether a value is valid Base64 text. */
 export function is(text: unknown): text is string {
-  if (typeof text !== "string") {
-    return false;
-  }
-  const normalized = normalize(text);
-  return normalized === "" || BASE64_REGEX.test(normalized);
+  return typeof text === "string" && isNormalized(normalize(text));
 }
 
 /** Encodes buffer data as Base64 text. */
@@ -50,7 +52,7 @@ export function encode(data: BufferSourceLike, _options?: Base64EncodeOptions): 
   const bytes = toUint8Array(data);
   const buffer = nodeBuffer();
   if (buffer) {
-    return buffer.from(bytes).toString("base64");
+    return buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
   }
   return btoa(encodeBinary(bytes));
 }
@@ -58,13 +60,15 @@ export function encode(data: BufferSourceLike, _options?: Base64EncodeOptions): 
 /** Decodes Base64 text into bytes. */
 export function decode(text: string, _options?: Base64DecodeOptions): Uint8Array {
   const normalized = normalize(text);
-  if (!is(normalized)) {
+  if (!isNormalized(normalized)) {
     throw new TypeError("Input is not valid Base64 text");
   }
 
   const buffer = nodeBuffer();
   if (buffer) {
-    return new Uint8Array(buffer.from(normalized, "base64") as unknown as ArrayLike<number>);
+    const bytes = buffer.from(normalized, "base64");
+    // Small Node buffers can share a pool. Only reuse a buffer that holds exactly the decoded bytes.
+    return bytes.byteLength === bytes.buffer.byteLength ? new Uint8Array(bytes.buffer) : new Uint8Array(bytes);
   }
   return decodeBinary(atob(normalized));
 }

@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import { toUint8Array } from "../bytes/index.js";
 import type { BufferSourceLike } from "../bytes/index.js";
@@ -145,6 +145,50 @@ describe("converters", () => {
     });
     expect(detections[0]).toEqual({ format: "pem", confidence: 1 });
     expect(detections.map((item) => item.format)).toContain("pem");
+  });
+
+  it("ranks named formats without decoding accepted input", () => {
+    const registry = createConverterRegistry(defaultConverters);
+    const decode = vi.fn(() => new Uint8Array());
+    registry.register({ ...registry.get("base64"), decode }, { override: true });
+
+    expect(registry.detect("ABCD", { formats: ["b64", "base64", "B64URL", "hex"] })).toEqual([
+      { format: "hex", confidence: 0.8 },
+      { format: "base64url", confidence: 0.6 },
+      { format: "base64", confidence: 0.55 },
+    ]);
+    expect(decode).not.toHaveBeenCalled();
+
+    // The replacement decoder accepts a wider input alphabet than the validator.
+    expect(registry.detect("!", { formats: ["b64"] })).toEqual([{ format: "base64", confidence: 0.55 }]);
+    expect(decode).toHaveBeenCalledExactlyOnceWith("!");
+  });
+
+  it("keeps detection independent of successful decoding for named formats", () => {
+    expect(convert.tryDecode("base64url", "A").ok).toBe(false);
+    expect(convert.detect("A", { formats: ["b64url"] })).toEqual([{ format: "base64url", confidence: 0.6 }]);
+    expect(convert.detect("-----BEGIN DATA-----", { formats: ["pem"] })).toEqual([{ format: "pem", confidence: 1 }]);
+    expect(convert.detect("!", { formats: ["hex", "b64", "b64url", "pem"] })).toEqual([]);
+    expect(() => convert.detect("", { formats: ["missing"] })).toThrow("Converter 'missing' is not registered");
+  });
+
+  it("scores custom converters using both validation and decoding", () => {
+    const registry = createConverterRegistry([
+      {
+        ...demoConverter,
+        decode(text) {
+          if (text.endsWith("!")) {
+            throw new Error("Invalid input");
+          }
+          return new Uint8Array();
+        },
+      },
+    ]);
+
+    expect(registry.detect("demo:1")).toEqual([{ format: "demo", confidence: 0.75 }]);
+    expect(registry.detect("demo:!")).toEqual([{ format: "demo", confidence: 0.5 }]);
+    expect(registry.detect("1")).toEqual([{ format: "demo", confidence: 0.5 }]);
+    expect(registry.detect("!")).toEqual([]);
   });
 
   it("exposes typed built-in converter options", () => {

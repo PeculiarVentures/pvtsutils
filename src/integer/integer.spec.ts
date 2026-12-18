@@ -58,6 +58,57 @@ describe("uint", () => {
     expect(() => uint.decode(encoded)).toThrow(RangeError);
   });
 
+  describe.each([1, 2, 3, 4, 5, 6, 7, 8])("bigint with %i-bit digits", (bitsPerByte) => {
+    const options = { bitsPerByte };
+
+    // Group a binary string independently of the codec's hexadecimal chunks.
+    function checkDigits(binary: string) {
+      const value = BigInt(`0b${binary}`);
+      const size = Math.ceil(binary.length / bitsPerByte);
+      const padded = binary.padStart(size * bitsPerByte, "0");
+      const expected = new Uint8Array(size);
+      for (let i = 0; i < size; i++) {
+        expected[i] = Number.parseInt(padded.slice(i * bitsPerByte, (i + 1) * bitsPerByte), 2);
+      }
+      expect(uint.encode(value, options)).toEqual(expected);
+      expect(uint.decodeBigInt(expected, options)).toBe(value);
+    }
+
+    it("matches exact digits across chunk, safe integer and digit boundaries", () => {
+      for (const width of [bitsPerByte, 24, 48, 53, 72, 11 * bitsPerByte]) {
+        checkDigits("1".repeat(width));
+        checkDigits("1" + "0".repeat(width));
+        checkDigits("1" + "0".repeat(width - 1) + "1");
+      }
+    });
+
+    it("matches a large mixed-bit fixture with internal zeros", () => {
+      checkDigits("1011000111100101".repeat(256) + "0".repeat(100) + "1001101");
+    });
+
+    it("preserves zero and explicit length semantics", () => {
+      expect(list(uint.encode(0n, options))).toEqual([0]);
+      expect(() => uint.encode(0n, { ...options, length: 0 })).toThrow(RangeError);
+      expect(uint.decodeBigInt(new Uint8Array(), options)).toBe(0n);
+      expect(uint.decodeBigInt(new Uint8Array(100), options)).toBe(0n);
+
+      const value = 1n << BigInt(64 * bitsPerByte);
+      const padded = new Uint8Array(70);
+      padded[5] = 1;
+      expect(uint.encode(value, { ...options, length: padded.length })).toEqual(padded);
+      expect(uint.decodeBigInt(padded, options)).toBe(value);
+      expect(() => uint.encode(value, { ...options, length: 64 })).toThrow(RangeError);
+    });
+
+    if (bitsPerByte < 8) {
+      it("rejects an out-of-range digit late in a large input", () => {
+        const bytes = new Uint8Array(100).fill(1);
+        bytes[99] = 1 << bitsPerByte;
+        expect(() => uint.decodeBigInt(bytes, options)).toThrow(RangeError);
+      });
+    }
+  });
+
   it("decodes numbers up to the safe integer limit", () => {
     expect(uint.decode(new Uint8Array())).toBe(0);
     expect(uint.decode(new Uint8Array([0x01, 0x00]))).toBe(256);

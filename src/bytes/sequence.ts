@@ -89,6 +89,105 @@ function bytesEqualAt(data: Uint8Array, pattern: Uint8Array, offset: number): bo
   return true;
 }
 
+// Knuth-Morris-Pratt fallback for repeated partial matches. Read both inputs
+// in search order so a reverse search can stop at the first match too.
+function searchKmp(bytes: Uint8Array, needle: Uint8Array, offset: number, reverse: boolean): number {
+  const step = reverse ? -1 : 1;
+  const first = reverse ? needle.length - 1 : 0;
+  const prefix = new Uint32Array(needle.length);
+  let matched = 0;
+
+  for (let i = 1; i < needle.length; i++) {
+    const byte = needle[first + step * i];
+    while (matched > 0 && byte !== needle[first + step * matched]) {
+      matched = prefix[matched - 1];
+    }
+    if (byte === needle[first + step * matched]) {
+      matched++;
+    }
+    prefix[i] = matched;
+  }
+
+  matched = 0;
+  for (let i = offset + first; i >= 0 && i < bytes.length; i += step) {
+    while (matched > 0 && bytes[i] !== needle[first + step * matched]) {
+      matched = prefix[matched - 1];
+    }
+    if (bytes[i] === needle[first + step * matched]) {
+      matched++;
+      if (matched === needle.length) {
+        return reverse ? i : i - matched + 1;
+      }
+    }
+  }
+  return -1;
+}
+
+function search(data: Uint8Array, needle: Uint8Array, start: number, end: number, reverse: boolean): number {
+  if (needle.length === 0) {
+    return reverse ? end : start;
+  }
+
+  const last = end - start - needle.length;
+  if (last < 0) {
+    return -1;
+  }
+
+  if (last === 0) {
+    return bytesEqualAt(data, needle, start) ? start : -1;
+  }
+
+  const bytes = start === 0 && end === data.length ? data : data.subarray(start, end);
+  let offset = reverse ? last : 0;
+  let anchor = 0;
+  const step = reverse ? -1 : 1;
+  // Allow a couple of full comparisons, then favor a direct scan if
+  // partial matches cost more than one comparison per 32 input bytes.
+  let budget = bytes.length / 32 + 2 * needle.length;
+  while (offset >= 0 && offset <= last) {
+    // Skip to the next candidate where the previously mismatching byte agrees.
+    const at = reverse ? bytes.lastIndexOf(needle[anchor], offset + anchor) : bytes.indexOf(needle[anchor], offset + anchor);
+    offset = at - anchor;
+    if (offset < 0 || offset > last) {
+      return -1;
+    }
+
+    let matched = 0;
+    while (matched < needle.length && bytes[offset + matched] === needle[matched]) {
+      matched++;
+    }
+    if (matched === needle.length) {
+      return start + offset;
+    }
+    anchor = matched;
+    offset += step;
+    budget -= matched + 1;
+    if (budget < 0) {
+      break;
+    }
+  }
+
+  const found = scanDense(bytes, needle, offset, reverse);
+  return found < 0 ? -1 : start + found;
+}
+
+// Scan dense candidates directly. Only build a KMP table if a long
+// prefix matches, keeping the number of comparisons per offset bounded.
+function scanDense(bytes: Uint8Array, needle: Uint8Array, offset: number, reverse: boolean): number {
+  const prefix = needle.length > 16 ? needle.subarray(0, 16) : needle;
+  const tail = needle.length - 1;
+  const firstByte = needle[0];
+  const lastByte = needle[tail];
+  const last = bytes.length - needle.length;
+  const step = reverse ? -1 : 1;
+  for (; offset >= 0 && offset <= last; offset += step) {
+    if (bytes[offset] === firstByte && bytes[offset + tail] === lastByte && bytesEqualAt(bytes, prefix, offset)) {
+      return prefix === needle ? offset : searchKmp(bytes, needle, offset, reverse);
+    }
+  }
+  return -1;
+}
+
 /**
  * Searches for the first occurrence of a byte pattern within the requested range.
  * Returns the absolute byte offset or `-1` when the pattern is not found.
@@ -97,23 +196,7 @@ export function indexOf(data: BufferSourceLike, pattern: BytePattern, options?: 
   const bytes = toUint8Array(data);
   const needle = toPatternBytes(pattern, options);
   const [start, end] = normalizeForwardRange(bytes.byteLength, options);
-
-  if (needle.byteLength === 0) {
-    return start;
-  }
-
-  const lastOffset = end - needle.byteLength;
-  if (lastOffset < start) {
-    return -1;
-  }
-
-  for (let offset = start; offset <= lastOffset; offset++) {
-    if (bytesEqualAt(bytes, needle, offset)) {
-      return offset;
-    }
-  }
-
-  return -1;
+  return search(bytes, needle, start, end, false);
 }
 
 /**
@@ -124,23 +207,7 @@ export function lastIndexOf(data: BufferSourceLike, pattern: BytePattern, option
   const bytes = toUint8Array(data);
   const needle = toPatternBytes(pattern, options);
   const [end, start] = normalizeReverseRange(bytes.byteLength, options);
-
-  if (needle.byteLength === 0) {
-    return start;
-  }
-
-  const firstOffset = start - needle.byteLength;
-  if (firstOffset < end) {
-    return -1;
-  }
-
-  for (let offset = firstOffset; offset >= end; offset--) {
-    if (bytesEqualAt(bytes, needle, offset)) {
-      return offset;
-    }
-  }
-
-  return -1;
+  return search(bytes, needle, end, start, true);
 }
 
 /** Returns `true` when the pattern exists anywhere in the requested range. */

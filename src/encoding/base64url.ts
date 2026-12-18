@@ -1,4 +1,5 @@
 import type { BufferSourceLike } from "../bytes/index.js";
+import { decodeBuffer, encodeBuffer } from "./base64-buffer.js";
 import { base64 } from "./base64.js";
 
 const BASE64URL_REGEX = /^[A-Za-z0-9_-]*$/;
@@ -32,7 +33,7 @@ export function is(text: unknown, options: Base64UrlDecodeOptions = {}): text is
 
 /** Encodes buffer data as Base64Url text. */
 export function encode(data: BufferSourceLike, _options?: Base64UrlEncodeOptions): string {
-  return base64.encode(data).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  return encodeBuffer(data, "base64url") ?? base64.encode(data).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
 /** Decodes Base64Url text into bytes. */
@@ -41,7 +42,11 @@ export function decode(text: string, options: Base64UrlDecodeOptions = {}): Uint
   if (!isNormalized(normalized, options)) {
     throw new TypeError("Input is not valid Base64Url text");
   }
-  return base64.decode(base64.pad(normalized.replace(/=+$/, "").replace(/-/g, "+").replace(/_/g, "/")));
+  // A single trailing character cannot encode a byte. Buffer silently discards it.
+  if (normalized.length % 4 === 1) {
+    throw new TypeError("Input is not valid Base64 text");
+  }
+  return decodeBuffer(normalized, "base64url") ?? base64.decode(base64.pad(normalized.replace(/-/g, "+").replace(/_/g, "/")));
 }
 
 /** Base64Url codec helpers. */

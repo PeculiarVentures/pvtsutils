@@ -2,7 +2,16 @@ import type { BufferSourceLike } from "../bytes/index.js";
 import { toUint8Array } from "../bytes/index.js";
 import type { ParsedBytes } from "../converters/types.js";
 
-const HEX_CHARACTER_REGEX = /^[0-9a-f]$/i;
+const CHUNK_SIZE = 8192;
+const LOWER_PAIRS = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, "0"));
+const UPPER_PAIRS = LOWER_PAIRS.map((pair) => pair.toUpperCase());
+const HEX_VALUES = new Int8Array(128).fill(-1);
+for (let value = 0; value < 16; value++) {
+  const digit = value.toString(16);
+  HEX_VALUES[digit.charCodeAt(0)] = value;
+  HEX_VALUES[digit.toUpperCase().charCodeAt(0)] = value;
+}
+
 const COMMON_SEPARATORS = [" ", "\t", "\n", "\r", ":", "-", "."] as const;
 
 /** Hex casing modes used by format-aware helpers. */
@@ -54,13 +63,13 @@ function resolveSeparators(options: HexDecodeOptions): readonly string[] {
   if (!options.separators || options.separators === "common") {
     return COMMON_SEPARATORS;
   }
-  return options.separators;
-}
-
-function validateSeparator(separator: string): void {
-  if (!separator) {
-    throw new TypeError("Hex separators must be non-empty strings");
+  const separators = [...options.separators].sort((left, right) => right.length - left.length);
+  for (const separator of separators) {
+    if (!separator) {
+      throw new TypeError("Hex separators must be non-empty strings");
+    }
   }
+  return separators;
 }
 
 function matchSeparator(text: string, index: number, separators: readonly string[]): string | undefined {
@@ -91,36 +100,29 @@ function compactForDetection(text: string): string {
 }
 
 function detectGroup(text: string): HexGroupFormat | undefined {
-  const segments = text.match(/[0-9A-Fa-f]+|[^0-9A-Fa-f]+/g) ?? [];
-  if (segments.length < 3) {
-    return undefined;
+  // Check one run at a time so a long grouped line needs no array of matches.
+  let firstLength = 0;
+  let lastLength = 0;
+  let separator = "";
+  let count = 0;
+  for (const [run] of text.matchAll(/[0-9A-Fa-f]+|[^0-9A-Fa-f]+/g)) {
+    if (count % 2 === 0) {
+      // Only the final group may be shorter than the first.
+      if (lastLength !== firstLength || run.length % 2 !== 0) {
+        return undefined;
+      }
+      firstLength ||= run.length;
+      lastLength = run.length;
+    } else {
+      separator ||= run;
+      if (run !== separator) {
+        return undefined;
+      }
+    }
+    count++;
   }
 
-  const hexSegments = segments.filter((_, index) => index % 2 === 0);
-  const separators = segments.filter((_, index) => index % 2 === 1);
-  const separator = separators[0];
-  if (!separator || separators.some((item) => item !== separator)) {
-    return undefined;
-  }
-  if (hexSegments.some((segment) => segment.length === 0 || segment.length % 2 !== 0)) {
-    return undefined;
-  }
-
-  const firstLength = hexSegments[0]?.length ?? 0;
-  if (!firstLength) {
-    return undefined;
-  }
-  if (hexSegments.slice(0, -1).some((segment) => segment.length !== firstLength)) {
-    return undefined;
-  }
-  if ((hexSegments[hexSegments.length - 1]?.length ?? 0) > firstLength) {
-    return undefined;
-  }
-
-  return {
-    size: firstLength / 2,
-    separator,
-  };
+  return count >= 3 && lastLength <= firstLength ? { size: firstLength / 2, separator } : undefined;
 }
 
 function detectFormat(text: string): HexFormat {
@@ -153,12 +155,46 @@ function detectFormat(text: string): HexFormat {
   return format;
 }
 
-function normalizeText(text: string, options: HexDecodeOptions): string {
-  const allowPrefix = options.allowPrefix ?? true;
-  const separators = [...resolveSeparators(options)].sort((left, right) => right.length - left.length);
-  for (const separator of separators) {
-    validateSeparator(separator);
+function isHexDigit(code: number): boolean {
+  // Non-ASCII character codes fall outside the table and fail the comparison.
+  return HEX_VALUES[code] >= 0;
+}
+
+function removeSeparators(text: string, separators: readonly string[], strict: boolean): string {
+  const chunks: string[] = [];
+  const digits: string[] = [];
+  let runStart = 0;
+  for (let index = 0; index < text.length;) {
+    if (isHexDigit(text.charCodeAt(index))) {
+      digits.push(text[index]);
+      if (digits.length === CHUNK_SIZE) {
+        chunks.push(digits.join(""));
+        digits.length = 0;
+      }
+      index++;
+      continue;
+    }
+    const separator = matchSeparator(text, index, separators);
+    if (!separator) {
+      throw new TypeError("Input is not valid hexadecimal text");
+    }
+    if (strict && index === runStart) {
+      throw new TypeError("Hexadecimal text contains misplaced separators");
+    }
+    index += separator.length;
+    runStart = index;
   }
+  if (strict && runStart === text.length) {
+    throw new TypeError("Hexadecimal text must not end with a separator");
+  }
+
+  chunks.push(digits.join(""));
+  return chunks.join("");
+}
+
+function validateText(text: string, options: HexDecodeOptions): string {
+  const allowPrefix = options.allowPrefix ?? true;
+  const separators = resolveSeparators(options);
 
   let working = text.trim();
   if (/^0x/i.test(working)) {
@@ -168,61 +204,26 @@ function normalizeText(text: string, options: HexDecodeOptions): string {
     working = working.slice(2);
   }
 
-  let normalized = "";
-  let lastTokenWasSeparator = false;
-
-  for (let index = 0; index < working.length;) {
-    const character = working[index] ?? "";
-    if (HEX_CHARACTER_REGEX.test(character)) {
-      normalized += character;
-      lastTokenWasSeparator = false;
-      index += 1;
-      continue;
+  for (let index = 0; index < working.length; index++) {
+    if (!isHexDigit(working.charCodeAt(index))) {
+      working = removeSeparators(working, separators, options.strict ?? false);
+      break;
     }
-
-    const separator = matchSeparator(working, index, separators);
-    if (!separator) {
-      throw new TypeError("Input is not valid hexadecimal text");
-    }
-    if (options.strict && (lastTokenWasSeparator || normalized.length === 0)) {
-      throw new TypeError("Hexadecimal text contains misplaced separators");
-    }
-    lastTokenWasSeparator = true;
-    index += separator.length;
   }
 
-  if (options.strict && lastTokenWasSeparator && normalized.length > 0) {
-    throw new TypeError("Hexadecimal text must not end with a separator");
-  }
-
-  if (normalized.length % 2 !== 0) {
+  if (working.length % 2 !== 0) {
     if (!options.allowOddLength) {
       throw new TypeError("Hexadecimal text must contain an even number of characters");
     }
-    normalized = `0${normalized}`;
+    working = `0${working}`;
   }
 
-  return normalized.toLowerCase();
-}
-
-function groupPairs(pairs: readonly string[], group?: HexGroupFormat): string {
-  if (!group) {
-    return pairs.join("");
-  }
-  if (!Number.isInteger(group.size) || group.size < 1) {
-    throw new RangeError("Hex group size must be a positive integer");
-  }
-
-  const chunks: string[] = [];
-  for (let index = 0; index < pairs.length; index += group.size) {
-    chunks.push(pairs.slice(index, index + group.size).join(""));
-  }
-  return chunks.join(group.separator);
+  return working;
 }
 
 /** Removes separators and normalizes hexadecimal text. */
 export function normalize(text: string, options: HexDecodeOptions = {}): string {
-  return normalizeText(text, options);
+  return validateText(text, options).toLowerCase();
 }
 
 /** Checks whether a value is normalized hexadecimal text. */
@@ -231,7 +232,7 @@ export function is(text: unknown, options: HexDecodeOptions = {}): text is strin
     return false;
   }
   try {
-    normalize(text, options);
+    validateText(text, options);
     return true;
   } catch {
     return false;
@@ -241,48 +242,56 @@ export function is(text: unknown, options: HexDecodeOptions = {}): text is strin
 /** Encodes buffer data as formatted hexadecimal text. */
 export function encode(data: BufferSourceLike, options: HexEncodeOptions = {}): string {
   const bytes = toUint8Array(data);
-  const casing = options.case ?? "lower";
-  const pairs = Array.from(bytes, (byte) => {
-    const text = byte.toString(16).padStart(2, "0");
-    return casing === "upper" ? text.toUpperCase() : text;
-  });
-
-  let body = "";
-  if (options.line) {
-    const bytesPerLine = options.line.bytesPerLine;
-    if (!Number.isInteger(bytesPerLine) || bytesPerLine < 1) {
-      throw new RangeError("Hex bytesPerLine must be a positive integer");
-    }
-    const separator = options.line.separator ?? "\n";
-    const lines: string[] = [];
-    for (let index = 0; index < pairs.length; index += bytesPerLine) {
-      lines.push(groupPairs(pairs.slice(index, index + bytesPerLine), options.group));
-    }
-    body = lines.join(separator);
-  } else {
-    body = groupPairs(pairs, options.group);
+  const { line, group } = options;
+  if (line && (!Number.isInteger(line.bytesPerLine) || line.bytesPerLine < 1)) {
+    throw new RangeError("Hex bytesPerLine must be a positive integer");
+  }
+  if (group && (!line || bytes.length > 0) && (!Number.isInteger(group.size) || group.size < 1)) {
+    throw new RangeError("Hex group size must be a positive integer");
   }
 
-  return `${options.prefix ?? ""}${body}`;
+  const pairs = options.case === "upper" ? UPPER_PAIRS : LOWER_PAIRS;
+  const chunks: string[] = [];
+  const chunk: string[] = [];
+  let lineStart = 0;
+  for (let index = 0; index < bytes.length; index++) {
+    const column = index - lineStart;
+    if (line && column === line.bytesPerLine) {
+      chunk.push(line.separator ?? "\n");
+      lineStart = index;
+    } else if (group && column > 0 && column % group.size === 0) {
+      chunk.push(group.separator);
+    }
+    chunk.push(pairs[bytes[index]]);
+    if (chunk.length >= CHUNK_SIZE) {
+      chunks.push(chunk.join(""));
+      chunk.length = 0;
+    }
+  }
+  chunks.push(chunk.join(""));
+  return `${options.prefix ?? ""}${chunks.join("")}`;
+}
+
+function decodeDigits(digits: string): Uint8Array {
+  const result = new Uint8Array(digits.length / 2);
+  for (let i = 0; i < result.length; i++) {
+    const high = HEX_VALUES[digits.charCodeAt(i * 2)];
+    const low = HEX_VALUES[digits.charCodeAt(i * 2 + 1)];
+    result[i] = (high << 4) | low;
+  }
+  return result;
 }
 
 /** Decodes hexadecimal text into bytes. */
 export function decode(text: string, options: HexDecodeOptions = {}): Uint8Array {
-  const normalized = normalize(text, options);
-
-  const result = new Uint8Array(normalized.length / 2);
-  for (let i = 0; i < normalized.length; i += 2) {
-    result[i / 2] = Number.parseInt(normalized.slice(i, i + 2), 16);
-  }
-
-  return result;
+  return decodeDigits(validateText(text, options));
 }
 
 /** Parses hexadecimal text into bytes plus detected formatting metadata. */
 export function parse(text: string, options: HexDecodeOptions = {}): ParsedBytes<HexFormat> {
   const normalized = normalize(text, options);
   return {
-    bytes: decode(normalized),
+    bytes: decodeDigits(normalized),
     format: detectFormat(text),
     normalized,
   };

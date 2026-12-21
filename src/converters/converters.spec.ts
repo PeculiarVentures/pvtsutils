@@ -172,6 +172,17 @@ describe("converters", () => {
     expect(() => convert.detect("", { formats: ["missing"] })).toThrow("Converter 'missing' is not registered");
   });
 
+  it.each([
+    { validator: "missing", is: undefined },
+    { validator: "rejecting", is: demoConverter.is },
+  ])("calls a custom decoder once with a $validator validator", ({ is }) => {
+    const decode = vi.fn(() => Uint8Array.of(1));
+    const registry = createConverterRegistry([{ ...demoConverter, is, decode }]);
+
+    expect(registry.detect("1")).toEqual([{ format: "demo", confidence: 0.5 }]);
+    expect(decode).toHaveBeenCalledExactlyOnceWith("1");
+  });
+
   it("scores custom converters using both validation and decoding", () => {
     const registry = createConverterRegistry([
       {

@@ -37,6 +37,13 @@ describe("base64", () => {
     expect(() => base64url.decode("AAAAA")).toThrow(new TypeError("Input is not valid Base64 text"));
   });
 
+  it("accepts unpadded Base64Url when JavaScript callers pass null options", () => {
+    // @ts-expect-error JavaScript callers can pass null options
+    expect(base64url.is("-_8", null)).toBe(true);
+    // @ts-expect-error JavaScript callers can pass null options
+    expect(base64url.decode("-_8", null)).toEqual(new Uint8Array([251, 255]));
+  });
+
   it.each([0, 2, 8192])("returns an independent, exact-sized Uint8Array for %i bytes", (length) => {
     const encoded = base64.encode(new Uint8Array(length));
     const decoded = base64.decode(encoded);

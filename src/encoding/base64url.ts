@@ -21,7 +21,7 @@ export function normalize(text: string): string {
 }
 
 function isNormalized(text: string, options: Base64UrlDecodeOptions): boolean {
-  const pattern = options.allowPadding && text.length % 4 === 0 ? PADDED_BASE64URL_REGEX : BASE64URL_REGEX;
+  const pattern = options?.allowPadding && text.length % 4 === 0 ? PADDED_BASE64URL_REGEX : BASE64URL_REGEX;
   return pattern.test(text);
 }
 

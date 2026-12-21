@@ -123,21 +123,21 @@ function searchKmp(bytes: Uint8Array, needle: Uint8Array, offset: number, revers
   return -1;
 }
 
-function search(data: Uint8Array, needle: Uint8Array, start: number, end: number, reverse: boolean): number {
+function search(data: Uint8Array, needle: Uint8Array, rangeStart: number, rangeEnd: number, reverse: boolean): number {
   if (needle.length === 0) {
-    return reverse ? end : start;
+    return reverse ? rangeEnd : rangeStart;
   }
 
-  const last = end - start - needle.length;
+  const last = rangeEnd - rangeStart - needle.length;
   if (last < 0) {
     return -1;
   }
 
   if (last === 0) {
-    return bytesEqualAt(data, needle, start) ? start : -1;
+    return bytesEqualAt(data, needle, rangeStart) ? rangeStart : -1;
   }
 
-  const bytes = start === 0 && end === data.length ? data : data.subarray(start, end);
+  const bytes = rangeStart === 0 && rangeEnd === data.length ? data : data.subarray(rangeStart, rangeEnd);
   let offset = reverse ? last : 0;
   let anchor = 0;
   const step = reverse ? -1 : 1;
@@ -157,7 +157,7 @@ function search(data: Uint8Array, needle: Uint8Array, start: number, end: number
       matched++;
     }
     if (matched === needle.length) {
-      return start + offset;
+      return rangeStart + offset;
     }
     anchor = matched;
     offset += step;
@@ -168,7 +168,7 @@ function search(data: Uint8Array, needle: Uint8Array, start: number, end: number
   }
 
   const found = scanDense(bytes, needle, offset, reverse);
-  return found < 0 ? -1 : start + found;
+  return found < 0 ? -1 : rangeStart + found;
 }
 
 // Scan dense candidates directly. Only build a KMP table if a long
@@ -195,8 +195,8 @@ function scanDense(bytes: Uint8Array, needle: Uint8Array, offset: number, revers
 export function indexOf(data: BufferSourceLike, pattern: BytePattern, options?: ByteSearchOptions): number {
   const bytes = toUint8Array(data);
   const needle = toPatternBytes(pattern, options);
-  const [start, end] = normalizeForwardRange(bytes.byteLength, options);
-  return search(bytes, needle, start, end, false);
+  const [rangeStart, rangeEnd] = normalizeForwardRange(bytes.byteLength, options);
+  return search(bytes, needle, rangeStart, rangeEnd, false);
 }
 
 /**
@@ -206,8 +206,8 @@ export function indexOf(data: BufferSourceLike, pattern: BytePattern, options?: 
 export function lastIndexOf(data: BufferSourceLike, pattern: BytePattern, options?: ByteSearchOptions): number {
   const bytes = toUint8Array(data);
   const needle = toPatternBytes(pattern, options);
-  const [end, start] = normalizeReverseRange(bytes.byteLength, options);
-  return search(bytes, needle, end, start, true);
+  const [rangeStart, rangeEnd] = normalizeReverseRange(bytes.byteLength, options);
+  return search(bytes, needle, rangeStart, rangeEnd, true);
 }
 
 /** Returns `true` when the pattern exists anywhere in the requested range. */

@@ -47,12 +47,26 @@ describe("hex", () => {
   });
 
   it("rejects invalid digits, misplaced separators and disallowed prefixes", () => {
-    expect(() => hex.decode("00".repeat(8192) + "0Ł")).toThrow("Input is not valid hexadecimal text");
     expect(() => hex.decode("0x:ab", { strict: true })).toThrow("misplaced separators");
     expect(() => hex.decode("ab::cd", { strict: true })).toThrow("misplaced separators");
     expect(() => hex.decode("ab:", { strict: true })).toThrow("must not end with a separator");
     expect(() => hex.decode("0Xab", { allowPrefix: false })).toThrow("must not include a 0x prefix");
     expect(() => hex.decode("a:bc")).toThrow("even number of characters");
+  });
+
+  it.each(["/", ":", "@", "G", "`", "g", "\x7f", "\x80"])("rejects non-hexadecimal character %j with separators disabled", (character) => {
+    expect(() => hex.decode(`ab${character}`, { separators: "none" })).toThrow("Input is not valid hexadecimal text");
+  });
+
+  it("preserves a long digit prefix when a separator or invalid character follows", () => {
+    const prefix = "Ab".repeat(8192);
+    const options = { separators: [":", "::a"], strict: true };
+    expect(hex.normalize(`${prefix}::acD`, options)).toBe(`${prefix.toLowerCase()}cd`);
+    expect(hex.normalize(`${prefix}::ac`, { ...options, allowOddLength: true })).toBe(`0${prefix.toLowerCase()}c`);
+    expect(() => hex.decode(`${prefix}::ac`, options)).toThrow("even number of characters");
+    expect(() => hex.decode(`${prefix}::a:cd`, options)).toThrow("misplaced separators");
+    expect(() => hex.decode(`${prefix}c::a`, options)).toThrow("must not end with a separator");
+    expect(() => hex.decode(`${prefix}cŁ`, options)).toThrow("Input is not valid hexadecimal text");
   });
 
   it("omits inconsistent grouping metadata", () => {
@@ -62,9 +76,14 @@ describe("hex", () => {
   });
 
   it("preserves empty output and checks formatting sizes", () => {
-    expect(hex.encode(new Uint8Array(), hex.formats.prefixed)).toBe("0x");
-    expect(hex.decode(" 0x ", { strict: true })).toEqual(new Uint8Array());
-    expect(() => hex.encode(new Uint8Array(), { group: { size: 0, separator: ":" } })).toThrow(RangeError);
-    expect(() => hex.encode(new Uint8Array(1), { line: { bytesPerLine: 1.5 } })).toThrow(RangeError);
+    const empty = new Uint8Array();
+    const group = { size: 0, separator: ":" };
+    const line = { bytesPerLine: 1 };
+    expect(hex.encode(empty, hex.formats.prefixed)).toBe("0x");
+    expect(hex.encode(empty, { prefix: "0x", group, line })).toBe("0x");
+    expect(hex.decode(" 0x ", { strict: true })).toEqual(empty);
+    expect(() => hex.encode(empty, { group })).toThrow(RangeError);
+    expect(() => hex.encode(new Uint8Array(1), { group, line })).toThrow(RangeError);
+    expect(() => hex.encode(empty, { line: { bytesPerLine: 1.5 } })).toThrow(RangeError);
   });
 });

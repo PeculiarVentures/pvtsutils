@@ -156,15 +156,14 @@ function detectFormat(text: string): HexFormat {
 }
 
 function isHexDigit(code: number): boolean {
-  // Non-ASCII character codes fall outside the table and fail the comparison.
-  return HEX_VALUES[code] >= 0;
+  return code < HEX_VALUES.length && (HEX_VALUES[code] ?? -1) >= 0;
 }
 
-function removeSeparators(text: string, separators: readonly string[], strict: boolean): string {
+function removeSeparators(text: string, firstNonDigit: number, separators: readonly string[], strict: boolean): string {
   const chunks: string[] = [];
   const digits: string[] = [];
   let runStart = 0;
-  for (let index = 0; index < text.length;) {
+  for (let index = firstNonDigit; index < text.length;) {
     if (isHexDigit(text.charCodeAt(index))) {
       digits.push(text[index]);
       if (digits.length === CHUNK_SIZE) {
@@ -189,7 +188,7 @@ function removeSeparators(text: string, separators: readonly string[], strict: b
   }
 
   chunks.push(digits.join(""));
-  return chunks.join("");
+  return text.slice(0, firstNonDigit) + chunks.join("");
 }
 
 function validateText(text: string, options: HexDecodeOptions): string {
@@ -206,7 +205,7 @@ function validateText(text: string, options: HexDecodeOptions): string {
 
   for (let index = 0; index < working.length; index++) {
     if (!isHexDigit(working.charCodeAt(index))) {
-      working = removeSeparators(working, separators, options.strict ?? false);
+      working = removeSeparators(working, index, separators, options.strict ?? false);
       break;
     }
   }
@@ -246,6 +245,7 @@ export function encode(data: BufferSourceLike, options: HexEncodeOptions = {}): 
   if (line && (!Number.isInteger(line.bytesPerLine) || line.bytesPerLine < 1)) {
     throw new RangeError("Hex bytesPerLine must be a positive integer");
   }
+  // With line wrapping, empty input produces no lines that use the group size.
   if (group && (!line || bytes.length > 0) && (!Number.isInteger(group.size) || group.size < 1)) {
     throw new RangeError("Hex group size must be a positive integer");
   }

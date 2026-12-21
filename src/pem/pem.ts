@@ -7,7 +7,7 @@ const LABEL_REGEX = /^[A-Z0-9][A-Z0-9 ._-]*[A-Z0-9]$/i;
 
 interface ParsedPemBody {
   headers?: Record<string, string>;
-  base64Lines: string[];
+  lineLength: number;
   base64Text: string;
 }
 
@@ -22,36 +22,31 @@ function assertLabel(label: string): void {
   }
 }
 
-function wrap(text: string, lineLength: number): string[] {
-  const result: string[] = [];
-  for (let i = 0; i < text.length; i += lineLength) {
-    result.push(text.slice(i, i + lineLength));
-  }
-  return result;
-}
-
 function parseBody(body: string): ParsedPemBody {
-  const normalized = body.trim().replace(/\r\n/g, "\n");
-  const lines = normalized
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
+  const lines: string[] = [];
   const headers: Record<string, string> = {};
-  let index = 0;
-
-  for (; index < lines.length; index++) {
-    const line = lines[index];
-    const separator = line.indexOf(":");
-    if (separator <= 0) {
-      break;
+  let start = 0;
+  while (start < body.length) {
+    const end = body.indexOf("\n", start);
+    const line = body.slice(start, end < 0 ? body.length : end).trim();
+    start = end < 0 ? body.length : end + 1;
+    if (!line) {
+      continue;
     }
-    headers[line.slice(0, separator).trim()] = line.slice(separator + 1).trim();
+    if (!lines.length) {
+      const separator = line.indexOf(":");
+      if (separator > 0) {
+        headers[line.slice(0, separator).trim()] = line.slice(separator + 1).trim();
+        continue;
+      }
+    }
+    lines.push(line);
   }
 
   return {
     headers: Object.keys(headers).length ? headers : undefined,
-    base64Lines: lines.slice(index),
-    base64Text: lines.slice(index).join(""),
+    lineLength: lines[0]?.length ?? 64,
+    base64Text: lines.join(""),
   };
 }
 
@@ -59,7 +54,7 @@ function detectNewline(text: string): "\n" | "\r\n" {
   return /\r\n/.test(text) ? "\r\n" : "\n";
 }
 
-function collectBlocks(text: string, options: PemDecodeOptions = {}): MatchedPemBlock[] {
+function collectBlocks(text: string, options: PemDecodeOptions = {}, firstOnly = false): MatchedPemBlock[] {
   const blocks: MatchedPemBlock[] = [];
   const requestedLabel = options.label;
   let match: RegExpExecArray | null;
@@ -106,11 +101,18 @@ function collectBlocks(text: string, options: PemDecodeOptions = {}): MatchedPem
 
     assertLabel(label);
     const parsed = parseBody(text.slice(bodyStart, bodyEnd));
+    // First-block APIs still reject malformed later blocks, but need no decoded bytes from them.
+    if (firstOnly && blocks.length) {
+      if (!base64.is(parsed.base64Text)) {
+        throw new TypeError("Input is not valid Base64 text");
+      }
+      continue;
+    }
     blocks.push({
       label,
       data: base64.decode(parsed.base64Text),
       headers: parsed.headers,
-      lineLength: parsed.base64Lines[0]?.length ?? 64,
+      lineLength: parsed.lineLength,
       newline: detectNewline(text.slice(match.index, blockEnd)),
     });
   }
@@ -140,7 +142,10 @@ export function encode(label: string, data: BufferSourceLike, options: PemEncode
     lines.push("");
   }
 
-  lines.push(...wrap(base64.encode(data), lineLength));
+  const payload = base64.encode(data);
+  for (let i = 0; i < payload.length; i += lineLength) {
+    lines.push(payload.slice(i, i + lineLength));
+  }
   lines.push(`-----END ${label}-----`);
   return `${lines.join(newline)}${newline}`;
 }
@@ -150,14 +155,19 @@ export function encodeMany(blocks: readonly PemEncodeBlock[], options: PemEncode
   return blocks.map((block) => encode(block.label, block.data, { ...options, headers: block.headers ?? options.headers })).join("");
 }
 
+function toBlock({ label, data, headers }: MatchedPemBlock): PemBlock {
+  return { label, data, headers };
+}
+
 /** Decodes PEM text into the contained blocks. */
 export function decode(text: string, options: PemDecodeOptions = {}): PemBlock[] {
-  return collectBlocks(text, options).map(({ lineLength: _lineLength, newline: _newline, ...block }) => block);
+  return collectBlocks(text, options).map(toBlock);
 }
 
 /** Finds the first PEM block with the requested label. */
 export function find(text: string, label: string): PemBlock | undefined {
-  return decode(text, { label })[0];
+  const [block] = collectBlocks(text, { label }, true);
+  return block && toBlock(block);
 }
 
 /** Finds all PEM blocks with the requested label. */
@@ -167,13 +177,13 @@ export function findAll(text: string, label: string): PemBlock[] {
 
 /** Decodes the first matching PEM block. */
 export function decodeFirst(text: string, label?: string): Uint8Array {
-  const [block] = decode(text, { label, strict: true });
+  const [block] = collectBlocks(text, { label, strict: true }, true);
   return block.data;
 }
 
 /** Parses the first matching PEM block and preserves its formatting metadata. */
 export function parse(text: string, options: PemDecodeOptions = {}): ParsedBytes<PemFormat> {
-  const [block] = collectBlocks(text, { ...options, strict: true });
+  const [block] = collectBlocks(text, { ...options, strict: true }, true);
   const format: PemFormat = {
     label: block.label,
     headers: block.headers,

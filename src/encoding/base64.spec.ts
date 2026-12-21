@@ -70,14 +70,19 @@ describe("base64", () => {
     expect(base64url.decode(" -_\r8\t=\n", { allowPadding: true })).toEqual(new Uint8Array([251, 255]));
   });
 
-  it("falls back to the standard alphabet for Buffer polyfills without Base64Url", () => {
+  it.each([
+    { description: "no isEncoding method", methods: {} },
+    { description: "an isEncoding method that rejects Base64Url", methods: { isEncoding: (name: string) => name === "base64" } },
+  ])("falls back to standard Base64 when Buffer has $description", ({ methods }) => {
     const toString = vi.fn(() => "+/8=");
     const from = vi.fn((data: unknown) => (typeof data === "string" ? new Uint8Array([251, 255]) : { toString }));
-    vi.stubGlobal("Buffer", { from, isEncoding: (name: string) => name === "base64" });
+    vi.stubGlobal("Buffer", { from, ...methods });
 
     expect(base64url.encode(new Uint8Array([251, 255]))).toBe("-_8");
     expect(toString).toHaveBeenCalledWith("base64");
     expect(base64url.decode("-_8")).toEqual(new Uint8Array([251, 255]));
-    expect(from).toHaveBeenCalledWith("+/8=", "base64");
+    expect(from).toHaveBeenNthCalledWith(2, "+/8=", "base64");
+    expect(base64url.decode("-_8=", { allowPadding: true })).toEqual(new Uint8Array([251, 255]));
+    expect(from).toHaveBeenNthCalledWith(3, "+/8=", "base64");
   });
 });

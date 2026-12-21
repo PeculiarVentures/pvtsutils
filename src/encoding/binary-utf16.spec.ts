@@ -7,6 +7,16 @@ afterEach(() => {
 });
 
 describe("binary.encode", () => {
+  it("encodes one or two full chunks", () => {
+    const bytes = new Uint8Array(8192 * 2 + 2);
+    const view = bytes.subarray(1, -1);
+    view.fill(0x80, 0, 8192).fill(0xff, 8192);
+
+    const firstChunk = "\x80".repeat(8192);
+    expect(binary.encode(view.subarray(0, 8192))).toBe(firstChunk);
+    expect(binary.encode(view)).toBe(firstChunk + "\xff".repeat(8192));
+  });
+
   it("encodes all byte values in a large offset range without Buffer", () => {
     vi.stubGlobal("Buffer", undefined);
     const bytes = new Uint8Array(256 * 1024 + 3);
@@ -29,6 +39,19 @@ describe("binary.encode", () => {
 });
 
 describe("utf16.decode", () => {
+  it.each([false, true])("decodes one or two full chunks with littleEndian=%s", (littleEndian) => {
+    const firstChunk = "\ufeff" + "Ā".repeat(8190) + "\ud83d";
+    const text = firstChunk + "\ude00" + "に".repeat(8191);
+    const view = new DataView(new ArrayBuffer(text.length * 2 + 2), 1, text.length * 2);
+    for (let i = 0; i < text.length; i++) {
+      view.setUint16(2 * i, text.charCodeAt(i), littleEndian);
+    }
+
+    const firstChunkView = new DataView(view.buffer, view.byteOffset, 8192 * 2);
+    expect(utf16.decode(firstChunkView, { littleEndian })).toBe(firstChunk);
+    expect(utf16.decode(view, { littleEndian })).toBe(text);
+  });
+
   it.each([false, true])("preserves raw code units over multiple chunks with littleEndian=%s", (littleEndian) => {
     vi.stubGlobal("Buffer", undefined);
     const text = "\ufeff" + "x".repeat(8190) + "😀" + "\ud800\0\udfff".repeat(65536) + "\ufffe";

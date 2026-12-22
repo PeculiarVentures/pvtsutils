@@ -1,14 +1,21 @@
 import type { BufferSourceLike } from "../bytes/index.js";
 import { toUint8Array } from "../bytes/index.js";
 
+// Bound the number of arguments passed to String.fromCharCode.
+const CHUNK_SIZE = 8192;
+
 /** Encodes bytes as a one-byte-per-character string. */
 export function encode(data: BufferSourceLike): string {
   const bytes = toUint8Array(data);
-  let result = "";
-  for (const byte of bytes) {
-    result += String.fromCharCode(byte);
+  if (bytes.length <= CHUNK_SIZE) {
+    return Reflect.apply(String.fromCharCode, null, bytes);
   }
-  return result;
+
+  const chunks: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += CHUNK_SIZE) {
+    chunks.push(Reflect.apply(String.fromCharCode, null, bytes.subarray(offset, offset + CHUNK_SIZE)));
+  }
+  return chunks.join("");
 }
 
 /** Decodes a one-byte-per-character string into bytes. */

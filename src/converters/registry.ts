@@ -24,6 +24,15 @@ function requireCapability<TCapability extends "normalize" | "parse" | "format">
   return method;
 }
 
+function canDecode(converter: Converter, text: string): boolean {
+  try {
+    converter.decode(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function detectConfidence(name: string, text: string, converter: Converter): number {
   const normalizedName = keyOf(converter.name || name);
   const trimmed = text.trim();
@@ -31,20 +40,10 @@ function detectConfidence(name: string, text: string, converter: Converter): num
     return 0;
   }
 
-  let accepted = false;
-  if (converter.is) {
-    accepted = converter.is(text);
-  }
-
-  let decodable = false;
-  try {
-    converter.decode(text);
-    decodable = true;
-  } catch {
-    decodable = false;
-  }
-
-  if (!accepted && !decodable) {
+  // Named formats only need one successful check. Some converters can
+  // decode inputs that their stricter is() check rejects.
+  const accepted = converter.is?.(text) ?? false;
+  if (!accepted && !canDecode(converter, text)) {
     return 0;
   }
 
@@ -83,7 +82,8 @@ function detectConfidence(name: string, text: string, converter: Converter): num
     case "utf16le":
       return 0;
     default:
-      return accepted && decodable ? 0.75 : 0.5;
+      // Custom scores distinguish one successful check from two.
+      return accepted && canDecode(converter, text) ? 0.75 : 0.5;
   }
 }
 

@@ -14,19 +14,16 @@ export interface PemBlock {
   readonly headerEntries?: readonly PemHeaderEntry[];
 }
 
-/** Options that control PEM encoding. */
+/**
+ * Options that control PEM encoding.
+ * Use nonblank, colon-free header names and unfolded values. Omit line feeds in both fields.
+ */
 export interface PemEncodeOptions {
   lineLength?: number;
   newline?: "\n" | "\r\n";
-  /**
-   * Legacy headers. The encoder checks for the block's closing boundary.
-   * Before encoding untrusted headers, reject line feeds in names and values, blank names, and names containing colons.
-   */
+  /** Legacy headers to write when ordered entries are absent. */
   headers?: Readonly<Record<string, string>>;
-  /**
-   * Ordered headers to write in place of `headers`. An empty array omits headers.
-   * Use nonblank, colon-free names and unfolded values. Omit line feeds in both fields.
-   */
+  /** Ordered headers to write in place of `headers`. An empty array omits headers. */
   headerEntries?: readonly PemHeaderEntry[];
 }
 
@@ -43,14 +40,11 @@ export interface PemFormat extends PemEncodeOptions {
   readonly label: string;
 }
 
-/** Input block used by multi-block PEM encoding helpers. */
+/** Input block used by multi-block PEM encoding helpers. Headers follow the rules in {@link PemEncodeOptions}. */
 export interface PemEncodeBlock {
   readonly label: string;
   readonly data: BufferSourceLike;
-  /**
-   * Block headers that take precedence over global header options. The encoder checks for the block's closing boundary.
-   * Before encoding untrusted headers, reject line feeds in names and values, blank names, and names containing colons.
-   */
+  /** Block headers that take precedence over global header options. */
   readonly headers?: Readonly<Record<string, string>>;
   /** Ordered headers that take precedence over all other header options for this block. */
   readonly headerEntries?: readonly PemHeaderEntry[];

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { convert } from "../converters/index.js";
 import { decode, decodeFirst, encode, encodeMany, find, findAll, format, parse, pemConverter } from "./index.js";
@@ -413,21 +413,63 @@ describe("pem", () => {
     expect(encodeMany([block], { headers, headerEntries: [] })).toBe(encode("DATA", data));
   });
 
-  it("rejects line feeds in ordered entries and preserves standalone carriage returns", () => {
+  describe("header syntax", () => {
+    const label = "DATA";
     const data = Uint8Array.of(1, 2, 3);
-    expect(() => encode("DATA", data, { headerEntries: [["Key\nName", "value"]] })).toThrow("PEM header entries cannot contain line feeds");
-    expect(() => encode("DATA", data, { headerEntries: [["Key", "first\r\nsecond"]] })).toThrow("PEM header entries cannot contain line feeds");
+    const lineFeedError = new TypeError("PEM header names and values cannot contain line feeds");
+    const nameError = new TypeError("PEM header names must be nonempty and cannot contain colons");
 
-    const text = "-----BEGIN DATA-----\nKey\rName: first\rsecond\n\nAQID\n-----END DATA-----\n";
-    const parsed = parse(text, { includeHeaderEntries: true });
-    expect(parsed.format.headerEntries).toStrictEqual([["Key\rName", "first\rsecond"]]);
-    expect(parsed.normalized).toBe(text);
-    expect(parse(text).normalized).toBe(text);
-  });
+    it.each([
+      ["LF in the name", "Key\nName", "value", lineFeedError],
+      ["CRLF in the value", "Key", "first\r\nsecond", lineFeedError],
+      ["an empty name", "", "value", nameError],
+      ["a whitespace-only name", " \t", "value", nameError],
+      ["a colon in the name", "First:Second", "value", nameError],
+    ])("rejects %s in maps and ordered entries", (_description, name, value, error) => {
+      expect(() => encode(label, data, { headers: { [name]: value } })).toThrow(error);
+      expect(() => encode(label, data, { headerEntries: [[name, value]] })).toThrow(error);
+    });
 
-  it.each(["", " \t", "First:Second"])("rejects an invalid ordered header name (%j)", (name) => {
-    const data = Uint8Array.of(1, 2, 3);
-    expect(() => encode("DATA", data, { headerEntries: [[name, "value"]] })).toThrow("PEM header entry names must be nonempty and cannot contain colons");
+    it("validates the selected headers in bundles and formatted output", () => {
+      const block = { label, data };
+      const headers = { Key: "first\nsecond" };
+      const headerless = encode(label, data);
+
+      expect(() => encodeMany([block], { headers })).toThrow(lineFeedError);
+      expect(() => encodeMany([{ ...block, headers }], { headerEntries: [["Key", "valid"]] })).toThrow(lineFeedError);
+      expect(() => format(data, { label, headers })).toThrow(lineFeedError);
+      expect(encode(label, data, { headers, headerEntries: [] })).toBe(headerless);
+      expect(encodeMany([{ ...block, headerEntries: [] }], { headers })).toBe(headerless);
+      expect(format(data, { label, headers, headerEntries: [] })).toBe(headerless);
+    });
+
+    it("preserves standalone carriage returns, colons in values, and the empty map separator", () => {
+      const text = "-----BEGIN DATA-----\nKey\rName: first:\rsecond\n\nAQID\n-----END DATA-----\n";
+      const parsed = parse(text, { includeHeaderEntries: true });
+      expect(parsed.format.headerEntries).toStrictEqual([["Key\rName", "first:\rsecond"]]);
+      expect(parsed.normalized).toBe(text);
+      expect(parse(text).normalized).toBe(text);
+      expect(encode(label, data, { headers: {} })).toBe("-----BEGIN DATA-----\n\nAQID\n-----END DATA-----\n");
+    });
+
+    it("validates the emitted text after coercing JavaScript map values once", () => {
+      const count = 42 as unknown as string;
+      const toString = vi.fn(() => "first:second");
+      const object = { toString } as unknown as string;
+      const multiline = { toString: () => "first\nsecond" } as unknown as string;
+
+      expect(encode(label, data, { headers: { Count: count, Object: object } })).toBe("-----BEGIN DATA-----\nCount: 42\nObject: first:second\n\nAQID\n-----END DATA-----\n");
+      expect(toString).toHaveBeenCalledTimes(1);
+      expect(() => encode(label, data, { headers: { Multiline: multiline } })).toThrow(lineFeedError);
+    });
+
+    it("requires string names and values in ordered entries", () => {
+      const count = 42 as unknown as string;
+      const error = new TypeError("PEM header names and values must be strings");
+
+      expect(() => encode(label, data, { headerEntries: [[count, "value"]] })).toThrow(error);
+      expect(() => encode(label, data, { headerEntries: [["Count", count]] })).toThrow(error);
+    });
   });
 
   describe("closing boundaries in header lines", () => {

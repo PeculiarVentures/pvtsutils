@@ -1,4 +1,5 @@
 import type { BufferSourceLike } from "../bytes/index.js";
+import { hasPemBegin } from "../pem/pem.js";
 import type { Converter, ConverterRegistry, DetectOptions, FormatDetection, RegisterOptions, TranscodeOptions } from "./types.js";
 
 function keyOf(name: string): string {
@@ -35,6 +36,10 @@ function canDecode(converter: Converter, text: string): boolean {
 
 function detectConfidence(name: string, text: string, converter: Converter): number {
   const normalizedName = keyOf(converter.name || name);
+  // The built-in PEM validator is conclusive even when no marker is found.
+  if (normalizedName === "pem" && converter.is === hasPemBegin) {
+    return hasPemBegin(text) ? 1 : 0;
+  }
   const trimmed = text.trim();
   if (!trimmed) {
     return 0;
@@ -49,7 +54,7 @@ function detectConfidence(name: string, text: string, converter: Converter): num
 
   switch (normalizedName) {
     case "pem":
-      return /-----BEGIN [^-]+-----/.test(text) ? 1 : 0;
+      return hasPemBegin(text) ? 1 : 0;
     case "hex": {
       const compact = trimmed.replace(/^0x/i, "").replace(/[\s:.-]/g, "");
       if (!compact || /[^0-9a-f]/i.test(compact) || compact.length % 2 !== 0) {

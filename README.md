@@ -254,6 +254,31 @@ const bundle = pem.encodeMany([
 ]);
 ```
 
+### Labels and mixed bundles
+
+Labels start and end with an ASCII letter or digit and can be a single character. They can also contain spaces, periods, underscores, and hyphens. Five consecutive hyphens mark a boundary, so runs of up to four are allowed inside a label. Decoding pairs the exact raw `BEGIN` and `END` labels, then trims the label before returning or filtering it. Both comparisons are case-sensitive. `pemConverter.is` and `convert.detect` recognize PEM from a valid opening boundary alone.
+
+Every selected block must contain a Base64 payload. The decoder now recognizes `PRIVACY-ENHANCED MESSAGE` blocks, so a `MIC-CLEAR` message containing plain text can cause `pem.decode()` and `pem.decodeFirst()` to throw an invalid Base64 error. To read certificates from a mixed bundle, use `pem.findAll(bundle, "CERTIFICATE")` or `pem.decodeFirst(bundle, "CERTIFICATE")` to skip unrelated payloads.
+
+Label filters select **top-level blocks**. The decoder pairs each recognized `BEGIN` with the next matching `END` before applying the filter. A `CERTIFICATE` beside a `FOO-BAR` block is visible to the filter. A `CERTIFICATE` between its markers is hidden, just as it would be inside `OUTER`. Version 4.1.2 could find the nested certificate because it ignored hyphenated labels. An incomplete `BEGIN FOO-BAR` can also pair with the end of a later `FOO-BAR` block and hide intervening blocks.
+
+### Legacy headers
+
+Before the payload, a `Name: value` line starts a new legacy header even when indented. Lines beginning with a space or tab immediately after a header continue its value if another header follows or a blank line separates them from the payload. The decoder trims each continuation and joins it to the value with a single space.
+
+If there is no following header or blank separator, the first indented line containing only Base64 characters, padding, and whitespace starts the payload. A later invalid line then raises a Base64 error. If the first indented line itself contains an invalid character, the decoder can still interpret it as a continuation when payload follows. A blank line at the end of the block alone does not count as a separator.
+
+**When upgrading from 4.1.2**, put a blank line between the last header and the first payload line. In the following example, the blank line inside the indented data changes which bytes the decoder returns.
+
+```text
+Name: v
+  AQID
+
+  BAUG
+```
+
+Version 4.1.2 decoded all six bytes. The decoder now reads `Name` as `v AQID` and decodes only `BAUG` to `[4, 5, 6]`. To keep all six bytes, insert a blank line immediately after `Name: v`.
+
 ## Safe Decode And Detection
 
 ```ts

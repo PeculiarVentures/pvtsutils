@@ -281,7 +281,7 @@ Version 4.1.2 decoded all six bytes. The decoder now reads `Name` as `v AQID` an
 
 When writing headers from a map or ordered entries, the encoder throws a `TypeError` if a header line contains its block's exact closing boundary, such as `-----END DATA-----` in a `DATA` block. `pem.parse()` throws the same error if a normalized header contains the closing boundary after unfolding headers or trimming spaces from the raw label. Use `pem.decode()` to read the headers and bytes from the original block.
 
-For the legacy `headers` map, the encoder checks for the closing boundary. Before encoding untrusted maps, reject line feeds (`\n`) in names and values, blank names, and names containing colons.
+The encoder also throws a `TypeError` for blank names, colons in names, or line feeds (`\n`, including CRLF) in names or values. This applies to both header maps and ordered entries. If you supply multiline header values, unfold them before encoding by joining the trimmed lines with a single space.
 
 ### Ordered headers
 
@@ -308,7 +308,7 @@ const updated = pem.format(parsed.bytes, {
 });
 ```
 
-`pem.encode()` and `pem.format()` give `headerEntries` precedence over `headers`. For `pem.encodeMany()`, precedence is block entries, block map, global entries, then global map. An explicit `headerEntries: []` omits the header section. Use nonblank, colon-free names and unfolded values. The encoder rejects line feeds (`\n`) in either field. Round-tripping preserves header names, unfolded values, order, and repetitions with normalized whitespace.
+`pem.encode()` and `pem.format()` give `headerEntries` precedence over `headers`. For `pem.encodeMany()`, precedence is block entries, block map, global entries, then global map. An explicit `headerEntries: []` omits the header section. Round-tripping preserves header names, unfolded values, order, and repetitions with normalized whitespace.
 
 ## Safe Decode And Detection
 

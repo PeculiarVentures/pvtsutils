@@ -93,8 +93,8 @@ function parseBody(body: string): ParsedPemBody {
     if (headerName !== undefined) {
       if (!separated && (body[lineStart] === " " || body[lineStart] === "\t")) {
         lines.push(line);
-        // Without a separator, leave a Base64-looking suffix in the payload.
-        if (NON_BASE64_CHARACTER.test(line)) {
+        // An implicit fold ends at the first Base64-looking line.
+        if (folded === lines.length - 1 && NON_BASE64_CHARACTER.test(line)) {
           folded = lines.length;
         }
         continue;
@@ -104,8 +104,8 @@ function parseBody(body: string): ParsedPemBody {
     }
     lines.push(line);
   }
-  // A trailing blank alone doesn't separate headers from a payload. Preserve
-  // invalid payload errors if there is no Base64 suffix after the potential fold.
+  // A trailing blank alone doesn't separate headers from a payload. Keep all
+  // lines for Base64 validation if no payload starts after the potential fold.
   if (headerName !== undefined && folded < lines.length) {
     unfoldHeader(headers, headerName, lines, folded);
   }

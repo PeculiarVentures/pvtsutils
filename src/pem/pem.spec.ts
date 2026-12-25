@@ -55,9 +55,11 @@ describe("pem", () => {
   });
 
   it.each(["\n", "\r\n"] as const)("unfolds indented header values before another header and a payload separator (%j)", (newline) => {
-    const text = ["-----BEGIN FOO-BAR-----", " Name: first ", "\tSECOND ", "  third, fourth ", " Other: ", "\tfifth", "", "  AQID ", "\tBAUG", "-----END FOO-BAR-----", ""].join(newline);
+    const text = ["-----BEGIN FOO-BAR-----", " Name: first ", "\tSECOND ", "  third, fourth ", " Other: ", "\tfifth", "  sixth, seventh", "", "  AQID ", "\tBAUG", "-----END FOO-BAR-----", ""].join(
+      newline,
+    );
     const data = Uint8Array.of(1, 2, 3, 4, 5, 6);
-    const headers = { Name: "first SECOND third, fourth", Other: "fifth" };
+    const headers = { Name: "first SECOND third, fourth", Other: "fifth sixth, seventh" };
 
     expect(decode(text)).toEqual([{ label: "FOO-BAR", data, headers }]);
     expect(parse(text)).toEqual({
@@ -94,6 +96,16 @@ describe("pem", () => {
   it("keeps invalid payload errors after headers", () => {
     expect(() => decode("-----BEGIN A-----\nName: first\n\n  ???\n-----END A-----")).toThrow("Input is not valid Base64 text");
     expect(() => decode("-----BEGIN A-----\nName: first\n  ???\n\n-----END A-----")).toThrow("Input is not valid Base64 text");
+  });
+
+  it.each(["\n", "\r\n"] as const)("rejects malformed lines after indented payload starts (%j)", (newline) => {
+    const prefix = ["-----BEGIN A-----", "Name: v"];
+    const end = "-----END A-----";
+    const invalidMiddle = [...prefix, "  AQID", "  BA?G", "  BwgJ", end].join(newline);
+    const invalidLast = [...prefix, "  a real fold, with punctuation", "  AQID", "  BA?G", end].join(newline);
+
+    expect(() => decode(invalidMiddle)).toThrow("Input is not valid Base64 text");
+    expect(() => decode(invalidLast)).toThrow("Input is not valid Base64 text");
   });
 
   it("validates later matching blocks even when returning only the first", () => {
@@ -179,6 +191,22 @@ describe("pem", () => {
     expect(decode("-----BEGIN MISSING-----BEGIN DATA-----AQID-----END DATA-----")).toEqual([{ label: "DATA", data: new Uint8Array([1, 2, 3]) }]);
     expect(() => decode("-----BEGIN DATA-----AQID-----END OTHER-----END DATA-----")).toThrow("Input is not valid Base64 text");
     expect(decode("-----BEGIN DATA-----AQID-----END DATA-----ignored-----END DATA-----")).toEqual([{ label: "DATA", data: new Uint8Array([1, 2, 3]) }]);
+  });
+
+  it.each(["FOO-BAR", "PRIVACY-ENHANCED MESSAGE", "OUTER"])("filters nested and adjacent CERTIFICATE blocks consistently with %s", (label) => {
+    const data = Uint8Array.of(1, 2, 3);
+    const certificate = encode("CERTIFICATE", data);
+    const opening = `-----BEGIN ${label}-----\n`;
+    const nested = `${opening}${certificate}-----END ${label}-----`;
+    const outer = encode(label, data);
+    const withMarkerInHeader = encode(label, data, { headers: { Note: "-----BEGIN CERTIFICATE-----AQID-----END CERTIFICATE-----" } });
+
+    expect(find(nested, "CERTIFICATE")).toBeUndefined();
+    expect(findAll(nested, "CERTIFICATE")).toEqual([]);
+    expect(() => decodeFirst(nested, "CERTIFICATE")).toThrow("No PEM block with label 'CERTIFICATE' was found");
+    expect(findAll(opening + certificate + outer, "CERTIFICATE")).toEqual([]);
+    expect(findAll(withMarkerInHeader, "CERTIFICATE")).toEqual([]);
+    expect(findAll(outer + certificate, "CERTIFICATE")).toEqual([{ label: "CERTIFICATE", data }]);
   });
 
   it("preserves empty-body decoding and CRLF formatting metadata", () => {

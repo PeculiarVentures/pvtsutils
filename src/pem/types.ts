@@ -18,6 +18,10 @@ export interface PemBlock {
 export interface PemEncodeOptions {
   lineLength?: number;
   newline?: "\n" | "\r\n";
+  /**
+   * Legacy headers. The encoder checks for the block's closing boundary.
+   * Before encoding untrusted headers, reject line feeds in names and values, blank names, and names containing colons.
+   */
   headers?: Readonly<Record<string, string>>;
   /**
    * Ordered headers to write in place of `headers`. An empty array omits headers.
@@ -43,7 +47,10 @@ export interface PemFormat extends PemEncodeOptions {
 export interface PemEncodeBlock {
   readonly label: string;
   readonly data: BufferSourceLike;
-  /** Block headers that take precedence over global header options. */
+  /**
+   * Block headers that take precedence over global header options. The encoder checks for the block's closing boundary.
+   * Before encoding untrusted headers, reject line feeds in names and values, blank names, and names containing colons.
+   */
   readonly headers?: Readonly<Record<string, string>>;
   /** Ordered headers that take precedence over all other header options for this block. */
   readonly headerEntries?: readonly PemHeaderEntry[];

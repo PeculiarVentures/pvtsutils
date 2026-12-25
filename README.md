@@ -279,11 +279,13 @@ Name: v
 
 Version 4.1.2 decoded all six bytes. The decoder now reads `Name` as `v AQID` and decodes only `BAUG` to `[4, 5, 6]`. To keep all six bytes, insert a blank line immediately after `Name: v`.
 
-When writing headers from a map or ordered entries, the encoder throws a `TypeError` if a header line contains its block's exact closing boundary, such as `-----END DATA-----` in a `DATA` block. `pem.parse()` also throws if unfolding produces such a header, because it generates normalized PEM text. Use `pem.decode()` to read the headers and bytes from the original folded block.
+When writing headers from a map or ordered entries, the encoder throws a `TypeError` if a header line contains its block's exact closing boundary, such as `-----END DATA-----` in a `DATA` block. `pem.parse()` throws the same error if a normalized header contains the closing boundary after unfolding headers or trimming spaces from the raw label. Use `pem.decode()` to read the headers and bytes from the original block.
+
+For the legacy `headers` map, the encoder checks for the closing boundary. Before encoding untrusted maps, reject line feeds (`\n`) in names and values, blank names, and names containing colons.
 
 ### Ordered headers
 
-By default, decoded blocks and `pem.parse()` format metadata expose headers through `headers`, where the last value for each name wins. Pass `{ includeHeaderEntries: true }` to `pem.decode()` or `pem.parse()`, or as the third argument to `pem.find()` or `pem.findAll()`, to also get `headerEntries`. The array preserves source order and repeated names, including numeric-looking names. A headerless block yields `[]` when requested. Both modes apply the same label and validation rules and decode the same payload bytes.
+By default, decoded blocks and `pem.parse()` format metadata expose headers through `headers`, where the last value for each name wins. Pass `{ includeHeaderEntries: true }` to `pem.decode()` or `pem.parse()`, or as the third argument to `pem.find()` or `pem.findAll()`, to also get `headerEntries`. The array preserves source order and repeated names, including numeric-looking names. A headerless block yields `[]` when requested. Both modes apply the same label matching and payload validation rules and decode the same payload bytes.
 
 ```ts
 import { pem, type PemHeaderEntry } from "@peculiar/utils/pem";

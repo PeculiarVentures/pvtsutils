@@ -484,6 +484,18 @@ describe("pem", () => {
       expect(() => parse(text)).toThrow(boundaryError);
       expect(() => parse(text, options)).toThrow(boundaryError);
     });
+
+    it("decodes padded labels whose normalized header would contain the closing boundary", () => {
+      const value = `x ${closingBoundary} y`;
+      const text = `-----BEGIN DATA -----\nK: ${value}\n\nAQID\n-----END DATA -----\n`;
+      const options = { includeHeaderEntries: true };
+      const block = { label, data, headers: { K: value } };
+
+      expect(decode(text)).toStrictEqual([block]);
+      expect(decode(text, options)).toStrictEqual([{ ...block, headerEntries: [["K", value]] }]);
+      expect(() => parse(text)).toThrow(boundaryError);
+      expect(() => parse(text, options)).toThrow(boundaryError);
+    });
   });
 
   it.each([false, true])("keeps filtering and malformed-block errors with includeHeaderEntries set to %s", (includeHeaderEntries) => {

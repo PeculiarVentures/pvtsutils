@@ -84,6 +84,13 @@ describe("pem", () => {
     expect(decode(prefix + suffix)).toEqual([{ label: "A", data: Uint8Array.of(65, 66, 67, 72, 105), headers: { Name: "first" } }]);
   });
 
+  it("keeps all indented payload bytes across blank lines after a header separator", () => {
+    const header = "-----BEGIN DATA-----\nName: v\n";
+    const payload = "  AQID\n\n  BAUG\n-----END DATA-----";
+    expect(decode(header + payload)).toEqual([{ label: "DATA", headers: { Name: "v AQID" }, data: Uint8Array.of(4, 5, 6) }]);
+    expect(decode(header + "\n" + payload)).toEqual([{ label: "DATA", headers: { Name: "v" }, data: Uint8Array.of(1, 2, 3, 4, 5, 6) }]);
+  });
+
   it("keeps invalid payload errors after headers", () => {
     expect(() => decode("-----BEGIN A-----\nName: first\n\n  ???\n-----END A-----")).toThrow("Input is not valid Base64 text");
     expect(() => decode("-----BEGIN A-----\nName: first\n  ???\n\n-----END A-----")).toThrow("Input is not valid Base64 text");
@@ -133,6 +140,35 @@ describe("pem", () => {
     ]);
     expect(decode("-----BEGIN DATA-----AQID-----END OTHER-----")).toEqual([]);
     expect(decode("-----BEGIN -----\n-----BEGIN DATA\n-----BEGIN DATA-----AQID-----END DATA-----")).toEqual([{ label: "DATA", data: new Uint8Array([1, 2, 3]) }]);
+  });
+
+  it("skips unsupported hyphenated labels before, after, and around supported blocks", () => {
+    const foreignLabel = "X.509-CERT (v3)";
+    const begin = `-----BEGIN ${foreignLabel}-----\n`;
+    const end = `-----END ${foreignLabel}-----\n`;
+    const foreign = `${begin}foreign payload\n${end}`;
+    const data = Uint8Array.of(1, 2, 3);
+    const certificate = encode("CERTIFICATE", data);
+    const block = { label: "CERTIFICATE", data, headers: undefined };
+
+    for (const bundle of [foreign + certificate, certificate + foreign, begin + certificate + end]) {
+      expect(decode(bundle)).toEqual([block]);
+      expect(decodeFirst(bundle)).toEqual(data);
+      expect(find(bundle, "CERTIFICATE")).toEqual(block);
+    }
+
+    expect(decode(foreign)).toEqual([]);
+    expect(() => decode(foreign, { strict: true })).toThrow("No PEM blocks were found");
+    expect(() => decode(foreign, { label: foreignLabel, strict: true })).toThrow(`No PEM block with label '${foreignLabel}' was found`);
+  });
+
+  it("rejects invalid Base64 payload in a supported hyphenated block", () => {
+    const text = "-----BEGIN PRIVACY-ENHANCED MESSAGE-----\nProc-Type: 4,MIC-CLEAR\n\nHello world!\n-----END PRIVACY-ENHANCED MESSAGE-----";
+    const certificate = encode("CERTIFICATE", Uint8Array.of(1));
+
+    expect(() => decode(text)).toThrow("Input is not valid Base64 text");
+    expect(() => decodeFirst(certificate + text)).toThrow("Input is not valid Base64 text");
+    expect(decodeFirst(certificate + text, "CERTIFICATE")).toEqual(Uint8Array.of(1));
   });
 
   it("preserves matching behavior for nested and overlapping boundaries", () => {
@@ -241,7 +277,7 @@ describe("pem", () => {
     expect(() => decode("not pem", { strict: true })).toThrow("No PEM blocks were found");
     expect(() => encode("bad label!", new Uint8Array([1]))).toThrow(TypeError);
     expect(() => encode("DATA", new Uint8Array([1]), { lineLength: 0 })).toThrow(RangeError);
-    expect(() => decode("-----BEGIN BAD?-----\naGk=\n-----END BAD?-----\n")).toThrow(TypeError);
+    expect(() => decode("-----BEGIN BAD?-----\naGk=\n-----END BAD?-----\n")).toThrow("Invalid PEM label 'BAD?'");
     expect(find(text, "SECOND")).toEqual({
       label: "SECOND",
       data: new Uint8Array([2]),

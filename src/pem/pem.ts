@@ -24,16 +24,14 @@ function isLabel(label: string): boolean {
   return LABEL_REGEX.test(label) && !label.includes(BOUNDARY);
 }
 
-function assertLabel(label: string): void {
-  if (!isLabel(label)) {
-    throw new TypeError(`Invalid PEM label '${label}'`);
-  }
+function invalidLabelError(label: string): TypeError {
+  return new TypeError(`Invalid PEM label '${label}'`);
 }
 
 // Stop at the first delimiter and leave its dashes available to overlapping markers.
 // A new prefix always starts with that delimiter, so searches never rescan a label.
-function boundaryPattern(prefix: typeof BEGIN_PREFIX | typeof END_PREFIX): RegExp {
-  return new RegExp(`${prefix}(?!${BOUNDARY})(.+?)(?=${BOUNDARY})`, "gs");
+function boundaryPattern(marker: "BEGIN" | "END"): RegExp {
+  return marker === "BEGIN" ? /-----BEGIN (?!-----)(.+?)(?=-----)/gs : /-----END (?!-----)(.+?)(?=-----)/gs;
 }
 
 /** Checks for a valid PEM opening marker without decoding the body. */
@@ -41,7 +39,7 @@ export function hasPemBegin(text: unknown): text is string {
   if (typeof text !== "string") {
     return false;
   }
-  const pattern = boundaryPattern(BEGIN_PREFIX);
+  const pattern = boundaryPattern("BEGIN");
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text))) {
     if (isLabel(match[1].trim())) {
@@ -130,7 +128,7 @@ function collectBlocks(text: string, options: PemDecodeOptions = {}, firstOnly =
 
   // Index END markers once instead of searching the remaining body for every BEGIN.
   const endings = new Map<string, { offsets: number[]; next: number }>();
-  const endPattern = boundaryPattern(END_PREFIX);
+  const endPattern = boundaryPattern("END");
   while ((match = endPattern.exec(text))) {
     const rawLabel = match[1];
     let ending = endings.get(rawLabel);
@@ -141,7 +139,7 @@ function collectBlocks(text: string, options: PemDecodeOptions = {}, firstOnly =
     ending.offsets.push(match.index);
   }
 
-  const beginPattern = boundaryPattern(BEGIN_PREFIX);
+  const beginPattern = boundaryPattern("BEGIN");
   while ((match = beginPattern.exec(text))) {
     const rawLabel = match[1];
     const ending = endings.get(rawLabel);
@@ -158,16 +156,24 @@ function collectBlocks(text: string, options: PemDecodeOptions = {}, firstOnly =
     if (bodyEnd === undefined) {
       continue;
     }
+
+    const label = rawLabel.trim();
+    const validLabel = isLabel(label);
+    // Unsupported hyphenated markers were previously ignored. Leave any nested blocks visible.
+    if (!validLabel && rawLabel.includes("-")) {
+      continue;
+    }
+
     ending.next++;
     const blockEnd = bodyEnd + END_PREFIX.length + rawLabel.length + BOUNDARY.length;
     beginPattern.lastIndex = blockEnd;
 
-    const label = rawLabel.trim();
     if (requestedLabel && label !== requestedLabel) {
       continue;
     }
-
-    assertLabel(label);
+    if (!validLabel) {
+      throw invalidLabelError(label);
+    }
     const parsed = parseBody(text.slice(bodyStart, bodyEnd));
     // First-block APIs still reject malformed later blocks, but need no decoded bytes from them.
     if (firstOnly && blocks.length) {
@@ -194,7 +200,9 @@ function collectBlocks(text: string, options: PemDecodeOptions = {}, firstOnly =
 
 /** Encodes buffer data into a PEM block. */
 export function encode(label: string, data: BufferSourceLike, options: PemEncodeOptions = {}): string {
-  assertLabel(label);
+  if (!isLabel(label)) {
+    throw invalidLabelError(label);
+  }
   const lineLength = options.lineLength ?? 64;
   if (!Number.isInteger(lineLength) || lineLength < 1) {
     throw new RangeError("PEM lineLength must be a positive integer");

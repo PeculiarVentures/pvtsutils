@@ -217,7 +217,18 @@ function collectBlocks(text: string, options: PemDecodeOptions = {}, firstOnly =
   return blocks;
 }
 
-/** Encodes buffer data into a PEM block. Ordered entries take precedence over the header map. */
+function encodeHeaderLine(name: string, value: string, closingBoundary: string): string {
+  const line = `${name}: ${value}`;
+  if (line.includes(closingBoundary)) {
+    throw new TypeError("PEM header contains the block's closing boundary");
+  }
+  return line;
+}
+
+/**
+ * Encodes buffer data into a PEM block. Ordered entries take precedence over the header map.
+ * @throws {@link TypeError} If a serialized header line contains the block's closing boundary.
+ */
 export function encode(label: string, data: BufferSourceLike, options: PemEncodeOptions = {}): string {
   if (!isLabel(label)) {
     throw invalidLabelError(label);
@@ -229,6 +240,7 @@ export function encode(label: string, data: BufferSourceLike, options: PemEncode
 
   const newline = options.newline ?? "\n";
   const lines = [`${BEGIN_PREFIX}${label}${BOUNDARY}`];
+  const closingBoundary = `${END_PREFIX}${label}${BOUNDARY}`;
 
   const headerEntries = options.headerEntries;
   const headers = headerEntries ? undefined : options.headers;
@@ -240,14 +252,14 @@ export function encode(label: string, data: BufferSourceLike, options: PemEncode
       if (!name.trim() || name.includes(":")) {
         throw new TypeError("PEM header entry names must be nonempty and cannot contain colons");
       }
-      lines.push(`${name}: ${value}`);
+      lines.push(encodeHeaderLine(name, value, closingBoundary));
     }
     if (headerEntries.length) {
       lines.push("");
     }
   } else if (headers) {
     for (const [name, value] of Object.entries(headers)) {
-      lines.push(`${name}: ${value}`);
+      lines.push(encodeHeaderLine(name, value, closingBoundary));
     }
     lines.push("");
   }
@@ -256,11 +268,14 @@ export function encode(label: string, data: BufferSourceLike, options: PemEncode
   for (let i = 0; i < payload.length; i += lineLength) {
     lines.push(payload.slice(i, i + lineLength));
   }
-  lines.push(`${END_PREFIX}${label}${BOUNDARY}`);
+  lines.push(closingBoundary);
   return `${lines.join(newline)}${newline}`;
 }
 
-/** Encodes multiple PEM blocks into one PEM bundle. Block headers take precedence over global headers. */
+/**
+ * Encodes multiple PEM blocks into one PEM bundle. Block headers take precedence over global headers.
+ * @throws {@link TypeError} If a serialized header line contains its block's closing boundary.
+ */
 export function encodeMany(blocks: readonly PemEncodeBlock[], options: PemEncodeOptions = {}): string {
   return blocks
     .map(({ label, data, headers, headerEntries }) =>
@@ -299,7 +314,10 @@ export function decodeFirst(text: string, label?: string): Uint8Array {
   return block.data;
 }
 
-/** Parses the first matching PEM block and preserves its formatting metadata. */
+/**
+ * Parses the first matching PEM block and preserves its formatting metadata.
+ * @throws {@link TypeError} If a normalized header line contains the block's closing boundary.
+ */
 export function parse(text: string, options: PemDecodeOptions = {}): ParsedBytes<PemFormat> {
   const [block] = collectBlocks(text, { ...options, strict: true }, true);
   const format: PemFormat = {
@@ -319,7 +337,10 @@ export function parse(text: string, options: PemDecodeOptions = {}): ParsedBytes
   };
 }
 
-/** Formats bytes with preserved PEM metadata. */
+/**
+ * Formats bytes with preserved PEM metadata.
+ * @throws {@link TypeError} If a serialized header line contains the block's closing boundary.
+ */
 export function format(data: BufferSourceLike, value: PemFormat): string {
   return encode(value.label, data, value);
 }

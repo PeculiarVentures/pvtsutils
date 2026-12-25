@@ -430,6 +430,62 @@ describe("pem", () => {
     expect(() => encode("DATA", data, { headerEntries: [[name, "value"]] })).toThrow("PEM header entry names must be nonempty and cannot contain colons");
   });
 
+  describe("closing boundaries in header lines", () => {
+    const label = "DATA";
+    const data = Uint8Array.of(1, 2, 3);
+    const closingBoundary = "-----END DATA-----";
+    const boundaryError = new TypeError("PEM header contains the block's closing boundary");
+    const headers = { Key: `before ${closingBoundary} after` };
+    const headerEntries = [["Key", headers.Key]] as const;
+
+    it.each([
+      ["map name", { headers: { [`Before ${closingBoundary} After`]: "value" } }],
+      ["map value", { headers }],
+      ["entry name", { headerEntries: [[`Before ${closingBoundary} After`, "value"]] }],
+      ["entry value", { headerEntries }],
+    ] as const)("rejects the block's closing boundary in a %s", (_description, options) => {
+      expect(() => encode(label, data, options)).toThrow(boundaryError);
+    });
+
+    it("rejects the block's closing boundary in bundles and formatted output", () => {
+      expect(() => encodeMany([{ label, data, headerEntries }])).toThrow(boundaryError);
+      expect(() => format(data, { label, headers })).toThrow(boundaryError);
+    });
+
+    it("checks only the selected headers", () => {
+      expect(encode(label, data, { headers, headerEntries: [] })).toBe(encode(label, data));
+      const replacements = [["Key", "replacement"]] as const;
+      expect(format(data, { label, headers, headerEntries: replacements })).toBe(encode(label, data, { headerEntries: replacements }));
+      expect(encodeMany([{ label, data, headers: { Key: "override" } }], { headerEntries })).toBe(encode(label, data, { headers: { Key: "override" } }));
+    });
+
+    it("allows other labels, different case, and incomplete boundaries", () => {
+      const entries = [
+        ["Other", "-----END OTHER-----"],
+        ["Case", "-----END data-----"],
+        ["Incomplete", "-----END DATA----"],
+      ] as const;
+      const headers = Object.fromEntries(entries);
+      const text = encode(label, data, { headerEntries: entries });
+
+      expect(encode(label, data, { headers })).toBe(text);
+      expect(decode(text, { includeHeaderEntries: true })).toStrictEqual([{ label, data, headers, headerEntries: entries }]);
+    });
+
+    it("decodes folded text whose normalized header would contain the closing boundary", () => {
+      const text = "-----BEGIN DATA-----\nK: a, -----END\n DATA-----\n\nAQID\n-----END DATA-----\n";
+      const options = { includeHeaderEntries: true };
+      const value = `a, ${closingBoundary}`;
+      const block = { label, data, headers: { K: value } };
+
+      expect(decode(text)).toStrictEqual([block]);
+      expect(decode(text, options)).toStrictEqual([{ ...block, headerEntries: [["K", value]] }]);
+      expect(decodeFirst(text)).toStrictEqual(data);
+      expect(() => parse(text)).toThrow(boundaryError);
+      expect(() => parse(text, options)).toThrow(boundaryError);
+    });
+  });
+
   it.each([false, true])("keeps filtering and malformed-block errors with includeHeaderEntries set to %s", (includeHeaderEntries) => {
     const options = { includeHeaderEntries };
     const data = Uint8Array.of(1, 2, 3);

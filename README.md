@@ -279,6 +279,8 @@ Name: v
 
 Version 4.1.2 decoded all six bytes. The decoder now reads `Name` as `v AQID` and decodes only `BAUG` to `[4, 5, 6]`. To keep all six bytes, insert a blank line immediately after `Name: v`.
 
+When writing headers from a map or ordered entries, the encoder throws a `TypeError` if a header line contains its block's exact closing boundary, such as `-----END DATA-----` in a `DATA` block. `pem.parse()` also throws if unfolding produces such a header, because it generates normalized PEM text. Use `pem.decode()` to read the headers and bytes from the original folded block.
+
 ### Ordered headers
 
 By default, decoded blocks and `pem.parse()` format metadata expose headers through `headers`, where the last value for each name wins. Pass `{ includeHeaderEntries: true }` to `pem.decode()` or `pem.parse()`, or as the third argument to `pem.find()` or `pem.findAll()`, to also get `headerEntries`. The array preserves source order and repeated names, including numeric-looking names. A headerless block yields `[]` when requested. Both modes apply the same label and validation rules and decode the same payload bytes.
@@ -298,6 +300,10 @@ block.headerEntries; // [["Key", "first"], ["Key", "second"]]
 const bundle = pem.encodeMany([block]);
 const parsed = pem.parse(bundle, { includeHeaderEntries: true });
 const normalized = pem.format(parsed.bytes, parsed.format);
+const updated = pem.format(parsed.bytes, {
+  ...parsed.format,
+  headerEntries: [["Key", "replacement"]],
+});
 ```
 
 `pem.encode()` and `pem.format()` give `headerEntries` precedence over `headers`. For `pem.encodeMany()`, precedence is block entries, block map, global entries, then global map. An explicit `headerEntries: []` omits the header section. Use nonblank, colon-free names and unfolded values. The encoder rejects line feeds (`\n`) in either field. Round-tripping preserves header names, unfolded values, order, and repetitions with normalized whitespace.

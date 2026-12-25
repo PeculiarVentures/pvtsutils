@@ -289,6 +289,167 @@ describe("pem", () => {
     expect(format(new Uint8Array([170, 187]), parsed.format)).toBe("-----BEGIN DATA-----\r\nProc-Type: 4,ENCRYPTED\r\n\r\nqrs=\r\n-----END DATA-----\r\n");
   });
 
+  it("preserves ordered and repeated headers after unfolding", () => {
+    const newline = "\r\n";
+    const text = ["-----BEGIN DATA-----", "10: ten:parts", " Key: ", "\tFIRST ", " first, second ", "2: two", "Key: LAST", "\tFINAL", "", "AQID", "BAUG", "-----END DATA-----", ""].join(newline);
+    const data = Uint8Array.of(1, 2, 3, 4, 5, 6);
+    const headers = { 10: "ten:parts", Key: "LAST FINAL", 2: "two" };
+    const headerEntries = [
+      ["10", "ten:parts"],
+      ["Key", "FIRST first, second"],
+      ["2", "two"],
+      ["Key", "LAST FINAL"],
+    ] as const;
+    const block = { label: "DATA", data, headers };
+    const withEntries = { ...block, headerEntries };
+    const options = { includeHeaderEntries: true };
+
+    expect(decode(text)).toStrictEqual([block]);
+    expect(decode(text, { includeHeaderEntries: false })).toStrictEqual([block]);
+    expect(decode(text, options)).toStrictEqual([withEntries]);
+
+    const other = encode("data", data);
+    const bundle = other + text + encode("DATA", data);
+    const plain = { label: "DATA", data, headers: undefined };
+    expect(find(bundle, "DATA")).toStrictEqual(block);
+    expect(find(bundle, "DATA", options)).toStrictEqual(withEntries);
+    expect(findAll(bundle, "DATA")).toStrictEqual([block, plain]);
+    expect(findAll(bundle, "DATA", options)).toStrictEqual([withEntries, { ...plain, headerEntries: [] }]);
+    expect(decodeFirst(bundle, "DATA")).toStrictEqual(data);
+    expect(pemConverter.decode(bundle, { ...options, label: "DATA" })).toStrictEqual(data);
+
+    const legacyFormat = { label: "DATA", headers, lineLength: 4, newline };
+    expect(parse(text).format).toStrictEqual(legacyFormat);
+    expect(parse(text, { includeHeaderEntries: false }).format).toStrictEqual(legacyFormat);
+
+    const normalized = ["-----BEGIN DATA-----", "10: ten:parts", "Key: FIRST first, second", "2: two", "Key: LAST FINAL", "", "AQID", "BAUG", "-----END DATA-----", ""].join(newline);
+    const parsed = parse(bundle, { ...options, label: "DATA" });
+    expect(parsed).toStrictEqual({ bytes: data, format: { ...legacyFormat, headerEntries }, normalized });
+    expect(format(parsed.bytes, parsed.format)).toBe(normalized);
+    expect(encodeMany([decode(text, options)[0]], { lineLength: 4, newline })).toBe(normalized);
+  });
+
+  it("reports an empty array for a headerless block only when requested", () => {
+    const data = new Uint8Array();
+    const text = encode("DATA", data);
+    const block = { label: "DATA", data, headers: undefined };
+    const options = { includeHeaderEntries: true };
+    const legacyFormat = { label: "DATA", headers: undefined, lineLength: 64, newline: "\n" };
+
+    expect(decode(text)).toStrictEqual([block]);
+    expect(decode(text, options)).toStrictEqual([{ ...block, headerEntries: [] }]);
+    expect(parse(text)).toStrictEqual({ bytes: data, format: legacyFormat, normalized: text });
+    expect(parse(text, options)).toStrictEqual({ bytes: data, format: { ...legacyFormat, headerEntries: [] }, normalized: text });
+  });
+
+  it("keeps prototype-related names in order while preserving the legacy map", () => {
+    const text = "-----BEGIN DATA-----\n__proto__: first\n  folded, value\nconstructor: ctor\ntoString: string\n__proto__: second\n\nAQID\n-----END DATA-----\n";
+    const data = Uint8Array.of(1, 2, 3);
+    const headers = { constructor: "ctor", toString: "string" };
+    const headerEntries = [
+      ["__proto__", "first folded, value"],
+      ["constructor", "ctor"],
+      ["toString", "string"],
+      ["__proto__", "second"],
+    ];
+    const options = { includeHeaderEntries: true };
+
+    expect(decode(text)).toStrictEqual([{ label: "DATA", data, headers }]);
+    const [block] = decode(text, options);
+    expect(block).toStrictEqual({ label: "DATA", data, headers, headerEntries });
+    expect(Object.getPrototypeOf(block.headers)).toBe(Object.prototype);
+    expect(decode(encodeMany([block]), options)).toStrictEqual([block]);
+
+    const protoOnly = encode("DATA", data, { headerEntries: [["__proto__", "value"]] });
+    expect(decode(protoOnly)).toStrictEqual([{ label: "DATA", data, headers: undefined }]);
+    expect(decode(protoOnly, options)).toStrictEqual([{ label: "DATA", data, headers: undefined, headerEntries: [["__proto__", "value"]] }]);
+  });
+
+  it("uses ordered entries over a header map when encoding or formatting", () => {
+    const data = Uint8Array.of(1, 2, 3);
+    const headers = { Key: "map" };
+    const headerEntries = [
+      ["Key", "first"],
+      ["Key", "second"],
+    ] as const;
+    const text = "-----BEGIN DATA-----\nKey: first\nKey: second\n\nAQID\n-----END DATA-----\n";
+    const headerless = encode("DATA", data);
+
+    expect(encode("DATA", data, { headers, headerEntries })).toBe(text);
+    expect(format(data, { label: "DATA", headers, headerEntries })).toBe(text);
+    expect(encode("DATA", data, { headers, headerEntries: [] })).toBe(headerless);
+    expect(format(data, { label: "DATA", headers, headerEntries: [] })).toBe(headerless);
+  });
+
+  it("uses block entries, block maps, global entries, then global maps in a bundle", () => {
+    const data = Uint8Array.of(1, 2, 3);
+    const block = { label: "DATA", data };
+    const headers = { Key: "global map" };
+    const headerEntries = [["Key", "global entry"]] as const;
+    const blockHeaders = { Key: "block map" };
+    const blockEntries = [["Key", "block entry"]] as const;
+
+    expect(
+      encodeMany(
+        [
+          { ...block, headers: blockHeaders, headerEntries: blockEntries },
+          { ...block, headers: blockHeaders },
+          block,
+          { ...block, headers: blockHeaders, headerEntries: [] },
+          { ...block, headers: {} },
+        ],
+        { headers, headerEntries },
+      ),
+    ).toBe(
+      [
+        encode("DATA", data, { headerEntries: blockEntries }),
+        encode("DATA", data, { headers: blockHeaders }),
+        encode("DATA", data, { headerEntries }),
+        encode("DATA", data),
+        encode("DATA", data, { headers: {} }),
+      ].join(""),
+    );
+    expect(encodeMany([block], { headers })).toBe(encode("DATA", data, { headers }));
+    expect(encodeMany([block], { headers, headerEntries: [] })).toBe(encode("DATA", data));
+  });
+
+  it("rejects line feeds in ordered entries and preserves standalone carriage returns", () => {
+    const data = Uint8Array.of(1, 2, 3);
+    expect(() => encode("DATA", data, { headerEntries: [["Key\nName", "value"]] })).toThrow("PEM header entries cannot contain line feeds");
+    expect(() => encode("DATA", data, { headerEntries: [["Key", "first\r\nsecond"]] })).toThrow("PEM header entries cannot contain line feeds");
+
+    const text = "-----BEGIN DATA-----\nKey\rName: first\rsecond\n\nAQID\n-----END DATA-----\n";
+    const parsed = parse(text, { includeHeaderEntries: true });
+    expect(parsed.format.headerEntries).toStrictEqual([["Key\rName", "first\rsecond"]]);
+    expect(parsed.normalized).toBe(text);
+    expect(parse(text).normalized).toBe(text);
+  });
+
+  it.each(["", " \t", "First:Second"])("rejects an invalid ordered header name (%j)", (name) => {
+    const data = Uint8Array.of(1, 2, 3);
+    expect(() => encode("DATA", data, { headerEntries: [[name, "value"]] })).toThrow("PEM header entry names must be nonempty and cannot contain colons");
+  });
+
+  it.each([false, true])("keeps filtering and malformed-block errors with includeHeaderEntries set to %s", (includeHeaderEntries) => {
+    const options = { includeHeaderEntries };
+    const data = Uint8Array.of(1, 2, 3);
+    const first = "-----BEGIN DATA-----\nKey: first\n  folded, value\n  AQID\n-----END DATA-----\n";
+    const later = "-----BEGIN DATA-----\nKey: second\n  ???\n-----END DATA-----\n";
+    const unrelated = "-----BEGIN OTHER-----?-----END OTHER-----";
+    const error = "Input is not valid Base64 text";
+
+    expect(decode(first + unrelated, { ...options, label: "DATA", strict: true })[0].data).toStrictEqual(data);
+    expect(parse(first + unrelated, { ...options, label: "DATA" }).bytes).toStrictEqual(data);
+    expect(() => decode(first, { ...options, label: "MISSING", strict: true })).toThrow("No PEM block with label 'MISSING' was found");
+    expect(find(first, "MISSING", options)).toBeUndefined();
+    expect(findAll(first, "MISSING", options)).toStrictEqual([]);
+    expect(() => decode(first + later, options)).toThrow(error);
+    expect(() => find(first + later, "DATA", options)).toThrow(error);
+    expect(() => findAll(first + later, "DATA", options)).toThrow(error);
+    expect(() => parse(first + later, options)).toThrow(error);
+    expect(() => decodeFirst(first + later, "DATA")).toThrow(error);
+  });
+
   it("filters labels and rejects invalid PEM input", () => {
     const first = encode("FIRST", new Uint8Array([1]));
     const second = encode("SECOND", new Uint8Array([2]));

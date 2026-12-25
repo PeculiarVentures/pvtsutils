@@ -172,6 +172,25 @@ describe("converters", () => {
     expect(() => convert.detect("", { formats: ["missing"] })).toThrow("Converter 'missing' is not registered");
   });
 
+  it("recognizes PEM from a valid opening marker without calling the decoder", () => {
+    const decode = vi.fn(pemConverter.decode);
+    const registry = createConverterRegistry([{ ...pemConverter, decode }]);
+
+    expect(registry.detect("prefix -----BEGIN  Foo-Bar -----invalid data")).toEqual([{ format: "pem", confidence: 1 }]);
+    expect(registry.detect("-----BEGIN BAD?-----AQID-----END BAD?-----")).toEqual([]);
+    expect(registry.detect("-----BEGIN A")).toEqual([]);
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it("keeps PEM marker recognition for custom converters named pem", () => {
+    const decode = vi.fn(() => Uint8Array.of(1));
+    const registry = createConverterRegistry([{ ...demoConverter, name: "pem", decode }]);
+
+    expect(registry.detect("demo:1")).toEqual([]);
+    expect(registry.detect("-----BEGIN FOO-BAR-----")).toEqual([{ format: "pem", confidence: 1 }]);
+    expect(decode).toHaveBeenCalledExactlyOnceWith("-----BEGIN FOO-BAR-----");
+  });
+
   it.each([
     { validator: "missing", is: undefined },
     { validator: "rejecting", is: demoConverter.is },

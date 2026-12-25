@@ -3,7 +3,11 @@ import { base64 } from "../encoding/base64.js";
 import type { ParsedBytes, Converter } from "../converters/types.js";
 import type { PemBlock, PemDecodeOptions, PemEncodeBlock, PemEncodeOptions, PemFormat } from "./types.js";
 
-const LABEL_REGEX = /^[A-Z0-9][A-Z0-9 ._-]*[A-Z0-9]$/i;
+const BOUNDARY = "-----";
+const BEGIN_PREFIX = `${BOUNDARY}BEGIN `;
+const END_PREFIX = `${BOUNDARY}END `;
+const LABEL_REGEX = /^[A-Z0-9](?:[A-Z0-9 ._-]*[A-Z0-9])?$/i;
+const NON_BASE64_CHARACTER = /[^A-Za-z0-9+/=\r\t ]/;
 
 interface ParsedPemBody {
   headers?: Record<string, string>;
@@ -16,31 +20,96 @@ interface MatchedPemBlock extends PemBlock {
   newline: "\n" | "\r\n";
 }
 
+function isLabel(label: string): boolean {
+  return LABEL_REGEX.test(label) && !label.includes(BOUNDARY);
+}
+
 function assertLabel(label: string): void {
-  if (!LABEL_REGEX.test(label)) {
+  if (!isLabel(label)) {
     throw new TypeError(`Invalid PEM label '${label}'`);
   }
 }
 
+// Stop at the first delimiter and leave its dashes available to overlapping markers.
+// A new prefix always starts with that delimiter, so searches never rescan a label.
+function boundaryPattern(prefix: typeof BEGIN_PREFIX | typeof END_PREFIX): RegExp {
+  return new RegExp(`${prefix}(?!${BOUNDARY})(.+?)(?=${BOUNDARY})`, "gs");
+}
+
+/** Checks for a valid PEM opening marker without decoding the body. */
+export function hasPemBegin(text: unknown): text is string {
+  if (typeof text !== "string") {
+    return false;
+  }
+  const pattern = boundaryPattern(BEGIN_PREFIX);
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text))) {
+    if (isLabel(match[1].trim())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function unfoldHeader(headers: Record<string, string>, name: string, lines: string[], count: number): void {
+  if (count) {
+    const value = headers[name];
+    const continuation = lines.splice(0, count).join(" ");
+    headers[name] = value ? `${value} ${continuation}` : continuation;
+  }
+}
+
 function parseBody(body: string): ParsedPemBody {
+  // Keep ambiguous indented lines in the payload buffer until their role is known.
   const lines: string[] = [];
   const headers: Record<string, string> = {};
+  let headerName: string | undefined;
+  let separated = false;
+  let folded = 0;
   let start = 0;
   while (start < body.length) {
+    const lineStart = start;
     const end = body.indexOf("\n", start);
     const line = body.slice(start, end < 0 ? body.length : end).trim();
     start = end < 0 ? body.length : end + 1;
     if (!line) {
+      separated = true;
       continue;
     }
-    if (!lines.length) {
-      const separator = line.indexOf(":");
-      if (separator > 0) {
-        headers[line.slice(0, separator).trim()] = line.slice(separator + 1).trim();
+    if (lines.length && headerName === undefined) {
+      lines.push(line);
+      continue;
+    }
+
+    const separator = line.indexOf(":");
+    if (separator > 0) {
+      if (headerName !== undefined) {
+        unfoldHeader(headers, headerName, lines, lines.length);
+      }
+      headerName = line.slice(0, separator).trim();
+      headers[headerName] = line.slice(separator + 1).trim();
+      separated = false;
+      folded = 0;
+      continue;
+    }
+    if (headerName !== undefined) {
+      if (!separated && (body[lineStart] === " " || body[lineStart] === "\t")) {
+        lines.push(line);
+        // Without a separator, leave a Base64-looking suffix in the payload.
+        if (NON_BASE64_CHARACTER.test(line)) {
+          folded = lines.length;
+        }
         continue;
       }
+      unfoldHeader(headers, headerName, lines, separated ? lines.length : folded);
+      headerName = undefined;
     }
     lines.push(line);
+  }
+  // A trailing blank alone doesn't separate headers from a payload. Preserve
+  // invalid payload errors if there is no Base64 suffix after the potential fold.
+  if (headerName !== undefined && folded < lines.length) {
+    unfoldHeader(headers, headerName, lines, folded);
   }
 
   return {
@@ -61,8 +130,7 @@ function collectBlocks(text: string, options: PemDecodeOptions = {}, firstOnly =
 
   // Index END markers once instead of searching the remaining body for every BEGIN.
   const endings = new Map<string, { offsets: number[]; next: number }>();
-  // Look ahead at the closing dashes so markers sharing those dashes are still found.
-  const endPattern = /-----END ([^-]+)(?=-----)/g;
+  const endPattern = boundaryPattern(END_PREFIX);
   while ((match = endPattern.exec(text))) {
     const rawLabel = match[1];
     let ending = endings.get(rawLabel);
@@ -73,7 +141,7 @@ function collectBlocks(text: string, options: PemDecodeOptions = {}, firstOnly =
     ending.offsets.push(match.index);
   }
 
-  const beginPattern = /-----BEGIN ([^-]+)(?=-----)/g;
+  const beginPattern = boundaryPattern(BEGIN_PREFIX);
   while ((match = beginPattern.exec(text))) {
     const rawLabel = match[1];
     const ending = endings.get(rawLabel);
@@ -81,7 +149,7 @@ function collectBlocks(text: string, options: PemDecodeOptions = {}, firstOnly =
       continue;
     }
 
-    const bodyStart = beginPattern.lastIndex + 5;
+    const bodyStart = beginPattern.lastIndex + BOUNDARY.length;
     // Each END offset is visited at most once as BEGIN positions advance.
     while (ending.next < ending.offsets.length && ending.offsets[ending.next] < bodyStart) {
       ending.next++;
@@ -91,7 +159,7 @@ function collectBlocks(text: string, options: PemDecodeOptions = {}, firstOnly =
       continue;
     }
     ending.next++;
-    const blockEnd = bodyEnd + `-----END ${rawLabel}-----`.length;
+    const blockEnd = bodyEnd + END_PREFIX.length + rawLabel.length + BOUNDARY.length;
     beginPattern.lastIndex = blockEnd;
 
     const label = rawLabel.trim();
@@ -133,7 +201,7 @@ export function encode(label: string, data: BufferSourceLike, options: PemEncode
   }
 
   const newline = options.newline ?? "\n";
-  const lines = [`-----BEGIN ${label}-----`];
+  const lines = [`${BEGIN_PREFIX}${label}${BOUNDARY}`];
 
   if (options.headers) {
     for (const [name, value] of Object.entries(options.headers)) {
@@ -146,7 +214,7 @@ export function encode(label: string, data: BufferSourceLike, options: PemEncode
   for (let i = 0; i < payload.length; i += lineLength) {
     lines.push(payload.slice(i, i + lineLength));
   }
-  lines.push(`-----END ${label}-----`);
+  lines.push(`${END_PREFIX}${label}${BOUNDARY}`);
   return `${lines.join(newline)}${newline}`;
 }
 
@@ -217,6 +285,6 @@ export const pemConverter: Converter<PemEncodeOptions & { label: string }, PemDe
   },
   decode: (text, options) => decodeFirst(text, options?.label),
   format,
-  is: (text): text is string => typeof text === "string" && /-----BEGIN [^-]+-----/.test(text),
+  is: hasPemBegin,
   parse,
 };
